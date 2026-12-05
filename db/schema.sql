@@ -1,0 +1,50 @@
+create extension if not exists pgcrypto;
+
+create table if not exists companies (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists users (
+  id uuid primary key default gen_random_uuid(),
+  company_id uuid not null references companies(id) on delete cascade,
+  name text not null,
+  email text not null,
+  password_hash text not null,
+  role text not null check (role in ('manager','driver')),
+  created_at timestamptz not null default now()
+);
+create unique index if not exists users_email_lower on users (lower(email));
+create index if not exists users_company on users (company_id);
+
+create table if not exists sessions (
+  id uuid primary key default gen_random_uuid(),
+  company_id uuid not null references companies(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  scenario_id text not null,
+  mode text not null,
+  lang text not null,
+  verdict text not null,
+  total int not null,
+  ikna int not null,
+  evrak int not null,
+  mevzuat int not null,
+  sure int not null,
+  minutes numeric not null,
+  turns int not null,
+  delay_hours numeric not null,
+  feedback jsonb not null default '{}'::jsonb,
+  transcript jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists sessions_company_time on sessions (company_id, created_at desc);
+create index if not exists sessions_user on sessions (user_id);
+
+create table if not exists company_scenarios (
+  id text primary key,
+  company_id uuid not null references companies(id) on delete cascade,
+  data jsonb not null,
+  updated_at timestamptz not null default now()
+);
+create index if not exists company_scenarios_company on company_scenarios (company_id, updated_at desc);
