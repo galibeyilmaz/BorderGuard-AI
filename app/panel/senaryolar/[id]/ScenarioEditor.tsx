@@ -3,6 +3,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { Scenario } from "@/lib/scenarios";
+import { apiJson } from "@/lib/client-fetch";
 
 type Field = { k: string; l: string; v: string };
 type DocD = { id: string; t: string; no: string; f: Field[] };
@@ -45,9 +46,8 @@ export default function ScenarioEditor({ initial, isNew }: { initial: Scenario; 
       issues, script: { tr: scriptTr, en: scriptEn },
     };
     try {
-      const r = await fetch("/api/scenarios", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) { setErr(j.error || "Kaydedilemedi."); return; }
+      const res = await apiJson("/api/scenarios", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }, fetch, "Kaydedilemedi.");
+      if (!res.ok) { setErr(res.error); return; }
       router.push("/panel/senaryolar"); router.refresh();
     } finally { setBusy(false); }
   };

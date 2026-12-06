@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { apiJson } from "@/lib/client-fetch";
 
 export default function LoginCard({ demo, signup }: { demo: boolean; signup: boolean }) {
   const router = useRouter();
@@ -11,10 +12,9 @@ export default function LoginCard({ demo, signup }: { demo: boolean; signup: boo
   const go = async (url: string, data: Record<string, string>) => {
     setBusy(true); setErr("");
     try {
-      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) { setErr(j.error || "Bir sorun oluştu."); return; }
-      router.push(j.role === "manager" ? "/panel" : "/sim"); router.refresh();
+      const res = await apiJson<{ role?: string }>(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
+      if (!res.ok) { setErr(res.error); return; }
+      router.push(res.data.role === "manager" ? "/panel" : "/sim"); router.refresh();
     } finally { setBusy(false); }
   };
   const submit = (e: React.FormEvent<HTMLFormElement>) => {

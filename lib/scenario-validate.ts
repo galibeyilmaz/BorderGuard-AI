@@ -14,8 +14,10 @@ export function normalizeScenario(input: Record<string, unknown>, id: string): {
 
   const docsIn = Array.isArray(input.docs) ? input.docs.filter(isObj).slice(0, 8) : [];
   const docs: Doc[] = [];
-  docsIn.forEach((d: Record<string, unknown>, i: number) => {
-    const title = t(d.t, 60); if (!title) return;
+  for (let i = 0; i < docsIn.length; i++) {
+    const d = docsIn[i];
+    const title = t(d.t, 60);
+    const no = t(d.no, 80);
     const fieldsIn = Array.isArray(d.f) ? d.f.slice(0, 14) : [];
     const f: [string, string, string][] = [];
     fieldsIn.forEach((x: unknown, j: number) => {
@@ -24,9 +26,13 @@ export function normalizeScenario(input: Record<string, unknown>, id: string): {
       const label = t(arr[1], 40), value = t(arr[2], 120);
       if (label && value && !f.some((y) => y[0] === key)) f.push([key, label, value]);
     });
+    if (!title) {
+      if (f.length || no) return { ok: false, error: `${i + 1}. belgenin adı gerekli.` };
+      continue;
+    }
     const did = t(d.id, 20).replace(/[^a-z0-9_]/gi, "") || "d" + (i + 1);
-    if (f.length && !docs.some((y) => y.id === did)) docs.push({ id: did, t: title, no: t(d.no, 80), f });
-  });
+    if (f.length && !docs.some((y) => y.id === did)) docs.push({ id: did, t: title, no, f });
+  }
   if (!docs.length) return { ok: false, error: "En az bir belge ve içinde en az bir dolu alan gerekli." };
 
   const valid = new Set(docs.flatMap((d) => d.f.map((f) => d.id + "." + f[0])));

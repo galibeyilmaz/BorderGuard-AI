@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { apiJson } from "@/lib/client-fetch";
 
 export default function AddDriver() {
   const [open, setOpen] = useState(false);
@@ -13,9 +14,8 @@ export default function AddDriver() {
     const form = e.currentTarget;
     const data = Object.fromEntries(new FormData(form));
     try {
-      const r = await fetch("/api/drivers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) { setErr(j.error || "Eklenemedi."); return; }
+      const res = await apiJson("/api/drivers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }, fetch, "Eklenemedi.");
+      if (!res.ok) { setErr(res.error); return; }
       setOk(`${data.name} eklendi. Giriş bilgilerini şoförle paylaşın: ${data.email} / girdiğiniz geçici şifre.`);
       form.reset(); router.refresh();
     } finally { setBusy(false); }
