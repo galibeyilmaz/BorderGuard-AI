@@ -28,10 +28,13 @@ describe("#13 hafif oturum özet sorguları ve senaryo sayımı", () => {
     assert.equal(rows.length, 1);
     assert.equal("transcript" in rows[0], false);
     assert.equal("feedback" in rows[0], false);
-    assert.equal(queries[0].includes("select *"), false);
-    assert.equal(queries[0].includes("transcript"), false);
-    assert.equal(queries[0].includes("feedback"), false);
-    assert.ok(params[0].includes(6));
+    // Parçalar (and user_id / limit) ayrı çağrı olarak kaydedilir; tüm metne ve parametrelere bakılır.
+    const all = queries.join(" ");
+    assert.equal(all.includes("select *"), false);
+    assert.equal(all.includes("transcript"), false);
+    assert.equal(all.includes("feedback"), false);
+    assert.ok(all.includes("limit ?"));
+    assert.ok(params.flat().includes(6));
   });
 
   it("Postgres countSessionsByScenario GROUP BY ile sayım döner", async () => {

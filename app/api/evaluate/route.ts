@@ -24,8 +24,7 @@ export async function POST(req: Request) {
   const s = await findScenario(u.companyId, existing.scenarioId);
   if (!s) return bad("Senaryo bulunamadı", 404);
 
-  const run = await r.finishSimRun(existing.id, u.id);
-  if (!run) return bad("Bu tatbikat zaten değerlendirildi.", 409);
+  const run = existing;
 
   const flags = [...new Set((Array.isArray(b.flags) ? b.flags : []).filter((x): x is string => typeof x === "string").slice(0, 60))];
   const verdict = ["serbest", "muayene", "geri_cevirme"].includes(run.verdict) ? run.verdict : "bitirildi";
@@ -43,6 +42,8 @@ export async function POST(req: Request) {
   const total = Math.round(e.ikna * w[0] + evrak * w[1] + e.mevzuat * w[2] + sure * w[3]);
   const issues = s.issues.map((i, k) => ({ title: i.title, explain: i.explain, found: found[k] }));
 
+  // Oturumu ancak kayıttan hemen önce kapat: LLM çağrısı sırasında hata/zaman aşımı olursa tatbikat yeniden değerlendirilebilir.
+  if (!(await r.finishSimRun(run.id, u.id))) return bad("Bu tatbikat zaten değerlendirildi.", 409);
   await r.insertSession({
     companyId: u.companyId, userId: u.id, scenarioId: s.id, mode: run.mode, lang: run.lang, verdict,
     total, ikna: e.ikna, evrak, mevzuat: e.mevzuat, sure,

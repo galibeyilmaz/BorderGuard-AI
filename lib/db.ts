@@ -109,13 +109,9 @@ export function createPgRepo(sql: postgres.Sql): Repo {
       const uid = opts?.userId;
       if (uid && !isUuid(uid)) return [];
       const lim = opts?.limit;
-      const r = uid
-        ? (lim != null
-          ? await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at from sessions where company_id = ${companyId} and user_id = ${uid} order by created_at desc limit ${lim}`
-          : await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at from sessions where company_id = ${companyId} and user_id = ${uid} order by created_at desc`)
-        : (lim != null
-          ? await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at from sessions where company_id = ${companyId} order by created_at desc limit ${lim}`
-          : await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at from sessions where company_id = ${companyId} order by created_at desc`);
+      const r = await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at
+        from sessions where company_id = ${companyId} ${uid ? sql`and user_id = ${uid}` : sql``}
+        order by created_at desc ${lim != null ? sql`limit ${lim}` : sql``}`;
       return r.map(sum);
     },
     async countSessionsByScenario(companyId) {

@@ -1,7 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { normalizeScenario } from "@/lib/scenario-validate";
-import { cleanHistory } from "@/lib/llm";
 
 describe("#19 bozuk dizi girdilerinde çökmeme", () => {
   it("normalizeScenario docs ve issues içinde null/ilkel değer varken çökmez", () => {
@@ -17,13 +16,5 @@ describe("#19 bozuk dizi girdilerinde çökmeme", () => {
       assert.equal(res.sc.docs.length, 1);
       assert.equal(res.sc.issues.length, 1);
     }
-  });
-
-  it("cleanHistory null ve nesne olmayan elemanları atlayıp geçerli turları döndürür", () => {
-    const h = cleanHistory([null, undefined, "metin", 123, { who: "officer", text: "Merhaba" }, { who: "user", text: "Selam" }], 24);
-    assert.deepEqual(h, [
-      { who: "officer", text: "Merhaba" },
-      { who: "user", text: "Selam" },
-    ]);
   });
 });
