@@ -30,6 +30,14 @@ export interface Repo {
   deleteScenario(companyId: string, id: string): Promise<boolean>;
 }
 
+export class DuplicateEmailError extends Error {
+  code = "23505";
+  constructor() { super("Bu e-posta zaten kayıtlı."); }
+}
+export function isDuplicateEmailError(e: unknown): boolean {
+  return e instanceof DuplicateEmailError || (!!e && typeof e === "object" && (e as { code?: unknown }).code === "23505");
+}
+
 /* ------------------------------ Postgres ------------------------------ */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (id: string) => UUID_RE.test(id);
@@ -146,11 +154,15 @@ function memRepo(): Repo {
     async getUserByEmail(email) { return m.users.find((x) => x.email.toLowerCase() === email.toLowerCase()) ?? null; },
     async getUserById(id) { return m.users.find((x) => x.id === id) ?? null; },
     async createCompanyWithManager({ company, name, email, passwordHash }) {
+      if (m.users.some((x) => x.email.toLowerCase() === email.toLowerCase())) throw new DuplicateEmailError();
       const c = { id: randomUUID(), name: company }; m.companies.push(c);
       const row: UserRow = { id: randomUUID(), companyId: c.id, name, email, role: "manager", passwordHash, createdAt: new Date().toISOString() };
       m.users.push(row); return row;
     },
-    async createUser(a) { const row: UserRow = { id: randomUUID(), ...a, createdAt: new Date().toISOString() }; m.users.push(row); return row; },
+    async createUser(a) {
+      if (m.users.some((x) => x.email.toLowerCase() === a.email.toLowerCase())) throw new DuplicateEmailError();
+      const row: UserRow = { id: randomUUID(), ...a, createdAt: new Date().toISOString() }; m.users.push(row); return row;
+    },
     async listUsers(companyId) { return m.users.filter((x) => x.companyId === companyId).sort((a, b) => a.name.localeCompare(b.name, "tr")); },
     async getCompanyName(companyId) { return m.companies.find((c) => c.id === companyId)?.name ?? ""; },
     async insertSession(n) { const row: SessionRow = { ...n, id: randomUUID(), createdAt: new Date().toISOString() }; m.sessions.push(row); return row; },
