@@ -1,0 +1,154 @@
+import type { SimliClient as SimliClientT } from "simli-client";
+import type { Lang } from "@/lib/scenarios";
+
+const FEMALE = /female|kad[ıi]n|emel|seda|yelda|filiz|zira|aria|jenny|sonia|libby|hazel|susan|samantha|serena|kate|moira|tessa|karen|catherine|natasha|clara|emma|ava|michelle|google uk english female|google us english/i;
+const MALE = /\bmale\b|erkek|ahmet|tolga|david|guy|ryan|george|mark|daniel|thomas|james|alex|fred|oliver|arthur/i;
+
+export function pickVoice(lang: Lang, voices?: SpeechSynthesisVoice[]): SpeechSynthesisVoice | undefined {
+  const list = voices ?? (typeof speechSynthesis !== "undefined" ? speechSynthesis.getVoices() : []);
+  const vs = list.filter((x) => x.lang.toLowerCase().startsWith(lang));
+  return vs.find((x) => FEMALE.test(x.name)) ?? vs.find((x) => !MALE.test(x.name)) ?? vs[0];
+}
+
+export type SimliLike = Pick<SimliClientT, "on" | "start" | "stop" | "sendAudioData" | "ClearBuffer">;
+
+export type OfficerVoiceDeps = {
+  createAudioContext?: () => AudioContext;
+  fetchImpl?: typeof fetch;
+  createSimli?: (token: string) => Promise<SimliLike | null>;
+  setLevel: (v: number) => void;
+  onVideoLive: (live: boolean) => void;
+  onNotice: (msg: string) => void;
+  raf?: typeof requestAnimationFrame;
+  caf?: typeof cancelAnimationFrame;
+};
+
+export function createOfficerVoice(deps: OfficerVoiceDeps) {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const raf = deps.raf ?? ((cb: FrameRequestCallback) => requestAnimationFrame(cb));
+  const caf = deps.caf ?? ((id: number) => cancelAnimationFrame(id));
+  const mkAudio = deps.createAudioContext ?? (() => new AudioContext());
+
+  let ctx: AudioContext | null = null;
+  let simli: SimliLike | null = null;
+  let silentWaiter: (() => void) | null = null;
+  let endSpeak: (() => void) | null = null;
+
+  function ensureAudio() {
+    if (!ctx) ctx = mkAudio();
+    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    return ctx;
+  }
+
+  async function connectSimli(): Promise<boolean> {
+    if (simli) return true;
+    try {
+      const r = await fetchImpl("/api/simli-token", { method: "POST" });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "jeton alınamadı");
+      const { session_token } = await r.json();
+      const c = deps.createSimli ? await deps.createSimli(session_token) : null;
+      if (!c) return false;
+      c.on("silent", () => { const w = silentWaiter; silentWaiter = null; w?.(); });
+      c.on("error", (d) => deps.onNotice("Avatar hatası: " + d));
+      c.on("stop", () => { if (simli === c) { simli = null; deps.onVideoLive(false); } });
+      await Promise.race([c.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("zaman aşımı")), 20000))]);
+      simli = c;
+      deps.onVideoLive(true);
+      return true;
+    } catch (e) {
+      deps.onNotice("Canlı video avatar açılamadı, çizim avatarla devam ediliyor (" + (e as Error).message + ").");
+      return false;
+    }
+  }
+
+  function scheduleDisconnect(ms: number) {
+    setTimeout(() => {
+      simli?.stop().catch(() => {});
+      simli = null;
+      deps.onVideoLive(false);
+    }, ms);
+  }
+
+  async function speak(text: string, lang: Lang, ttsEnabled: boolean): Promise<void> {
+    let pcm: ArrayBuffer | null = null;
+    if (ttsEnabled) {
+      try {
+        const r = await fetchImpl("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, lang }),
+        });
+        if (r.ok) pcm = await r.arrayBuffer();
+      } catch { /* tarayıcı sesine düş */ }
+    }
+    if (pcm && pcm.byteLength > 0 && simli) {
+      const c = simli, bytes = new Uint8Array(pcm);
+      const dur = bytes.length / 32000; // 16 kHz × 2 bayt
+      await new Promise<void>((res) => {
+        let done = false;
+        const fin = () => { if (!done) { done = true; endSpeak = null; res(); } };
+        endSpeak = fin;
+        setTimeout(() => { silentWaiter = fin; }, 600);
+        setTimeout(fin, dur * 1000 + 2500);
+        for (let i = 0; i < bytes.length; i += 6000) c.sendAudioData(bytes.slice(i, i + 6000));
+      });
+      return;
+    }
+    if (pcm && pcm.byteLength > 0) {
+      const ac = ensureAudio();
+      const i16 = new Int16Array(pcm.slice(0, pcm.byteLength - (pcm.byteLength % 2)));
+      const buf = ac.createBuffer(1, i16.length, 16000), ch = buf.getChannelData(0);
+      for (let i = 0; i < i16.length; i++) ch[i] = i16[i] / 32768;
+      const node = ac.createBufferSource(); node.buffer = buf;
+      const an = ac.createAnalyser(); an.fftSize = 512; node.connect(an); an.connect(ac.destination);
+      const data = new Uint8Array(an.fftSize);
+      let rafId = 0;
+      const meter = () => {
+        an.getByteTimeDomainData(data);
+        let sum = 0;
+        for (const v of data) sum += ((v - 128) / 128) ** 2;
+        deps.setLevel(Math.sqrt(sum / data.length) * 3);
+        rafId = raf(meter);
+      };
+      await new Promise<void>((res) => {
+        const fin = () => { caf(rafId); deps.setLevel(0); endSpeak = null; res(); };
+        endSpeak = () => { try { node.stop(); } catch {} fin(); };
+        node.onended = fin; node.start(); meter();
+      });
+      return;
+    }
+    // Son çare: tarayıcının kendi sesi
+    await new Promise<void>((res) => {
+      let rafId = 0; const t0 = performance.now();
+      const fin = () => { caf(rafId); deps.setLevel(0); endSpeak = null; res(); };
+      try {
+        speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(text);
+        u.lang = lang === "en" ? "en-GB" : "tr-TR";
+        const v = pickVoice(lang); if (v) u.voice = v;
+        u.onend = fin; u.onerror = fin;
+        const wob = () => {
+          const t = performance.now() - t0;
+          deps.setLevel(0.25 + 0.5 * Math.abs(Math.sin(t / 85)) * Math.abs(Math.sin(t / 230 + 1)));
+          rafId = raf(wob);
+        };
+        endSpeak = () => { speechSynthesis.cancel(); fin(); };
+        speechSynthesis.speak(u); wob();
+        setTimeout(() => { if (endSpeak && !speechSynthesis.speaking) fin(); }, text.length * 110 + 4000);
+      } catch { setTimeout(fin, text.length * 60); }
+    });
+  }
+
+  function stopSpeaking() {
+    try { simli?.ClearBuffer(); } catch {}
+    endSpeak?.();
+  }
+
+  function dispose() {
+    stopSpeaking();
+    simli?.stop().catch(() => {}); simli = null;
+    ctx?.close().catch(() => {});
+  }
+
+  return { ensureAudio, connectSimli, scheduleDisconnect, speak, stopSpeaking, dispose, hasSimli: () => !!simli };
+}

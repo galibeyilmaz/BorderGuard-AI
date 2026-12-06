@@ -1,17 +1,14 @@
 "use client";
 import { useEffect, useReducer, useRef } from "react";
-import type { SimliClient as SimliClientT } from "simli-client";
 import Avatar, { type Phase } from "../components/Avatar";
 import type { PublicScenario, Lang, Mode } from "@/lib/scenarios";
+import { createOfficerVoice } from "./officer-voice";
+import { createSpeechInput, shouldHandleSpaceShortcut } from "./speech-input";
 
 type Cfg = { llm: boolean; model: string | null; tts: boolean; simli: boolean; db: string };
 type LogItem = { who: "officer" | "user" | "coach" | "system"; text: string };
 type Result = { total: number; ikna: number; evrak: number; mevzuat: number; sure: number; weights: number[]; falseFlags: number; issues: { title: string; explain: string; found: boolean; fields?: string[] }[]; guclu: string[]; gelistir: string[]; ideal: string; qa?: { q: string; a: string; ideal: string }[] };
 type Recent = { id: string; scenarioId: string; total: number; verdict: string; createdAt: string; mode: string };
-
-// Tarayıcı konuşma tanıma (Chrome / Edge / Safari)
-type SR = { lang: string; continuous: boolean; interimResults: boolean; start(): void; stop(): void; abort(): void; onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null; onerror: ((e: { error: string }) => void) | null; onend: (() => void) | null };
-type SRCtor = new () => SR;
 
 const VERDICT: Record<string, string> = { serbest: "Geçiş onaylandı", muayene: "Fiziki muayeneye ayrıldı", geri_cevirme: "Araç geri çevrildi", bitirildi: "Kullanıcı bitirdi" };
 const PH: Record<Phase, [string, string]> = {
@@ -24,14 +21,6 @@ const PH: Record<Phase, [string, string]> = {
   done: ["Görüşme bitti", "Puan kartı aşağıda."],
 };
 
-// Memur avatarı kadın: tarayıcı sesinde kadın sesi tercih et (Web Speech API cinsiyet vermez, isimden tahmin edilir).
-const FEMALE = /female|kad[ıi]n|emel|seda|yelda|filiz|zira|aria|jenny|sonia|libby|hazel|susan|samantha|serena|kate|moira|tessa|karen|catherine|natasha|clara|emma|ava|michelle|google uk english female|google us english/i;
-const MALE = /\bmale\b|erkek|ahmet|tolga|david|guy|ryan|george|mark|daniel|thomas|james|alex|fred|oliver|arthur/i;
-function pickVoice(lang: Lang): SpeechSynthesisVoice | undefined {
-  const vs = speechSynthesis.getVoices().filter((x) => x.lang.toLowerCase().startsWith(lang));
-  return vs.find((x) => FEMALE.test(x.name)) ?? vs.find((x) => !MALE.test(x.name)) ?? vs[0];
-}
-
 export default function Simulator({ scenarios, recent, defaultMode }: { scenarios: PublicScenario[]; recent: Recent[]; defaultMode: Mode }) {
   const [, render] = useReducer((x: number) => x + 1, 0);
   const s = useRef({
@@ -40,179 +29,72 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     runId: "",
     log: [] as LogItem[], tension: null as number | null, delayH: 0, t0: 0, turns: 0, live: false,
     phase: "idle" as Phase, cap: { officer: "", user: "" }, result: null as Result | null, evaluating: false, verdict: "",
-    kb: false, notice: "", videoLive: false, heard: "", capOn: true,
+    kb: false, notice: "", videoLive: false, capOn: true,
   }).current;
   const set = (p: Partial<typeof s>) => { Object.assign(s, p); render(); };
 
   const levelRef = useRef(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const simli = useRef<SimliClientT | null>(null);
-  const silentWaiter = useRef<(() => void) | null>(null);
-  const ctx = useRef<AudioContext | null>(null);
-  const src = useRef<AudioBufferSourceNode | null>(null);
-  const endSpeak = useRef<(() => void) | null>(null);
-  const rec = useRef<SR | null>(null);
-  const silT = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clock = useRef<ReturnType<typeof setInterval> | null>(null);
   const resRef = useRef<HTMLElement | null>(null);
+
+  const voice = useRef(createOfficerVoice({
+    createSimli: async (token) => {
+      const { SimliClient } = await import("simli-client");
+      if (!videoRef.current || !audioRef.current) return null;
+      return new SimliClient(token, videoRef.current, audioRef.current, null);
+    },
+    setLevel: (v) => { levelRef.current = v; },
+    onVideoLive: (live) => set({ videoLive: live }),
+    onNotice: (msg) => set({ notice: msg }),
+  })).current;
+
+  const mic = useRef(createSpeechInput({
+    onPartial: (user) => set({ cap: { officer: s.cap.officer, user } }),
+    onFinal: (text) => send(text),
+    onEmpty: () => set({ phase: "tap", cap: { officer: s.cap.officer, user: "" } }),
+    onError: (err) => {
+      if (err === "not-allowed" || err === "service-not-allowed") set({ kb: true, notice: "Mikrofon izni verilmedi. Cevapları yazarak verebilirsiniz." });
+      if (s.phase === "listening" && err !== "no-speech" && err !== "aborted") set({ phase: "tap" });
+    },
+    onUnsupported: () => set({ kb: true, phase: "tap" }),
+  })).current;
 
   useEffect(() => {
     try { speechSynthesis.getVoices(); } catch {}
     fetch("/api/config").then((r) => r.json()).then((c: Cfg) => set({ cfg: c })).catch(() => set({ cfg: { llm: false, model: null, tts: false, simli: false, db: "?" } }));
-    const onKey = (e: KeyboardEvent) => { if (e.code === "Space" && s.live && e.target === document.body) { e.preventDefault(); talkButton(); } };
+    const onKey = (e: KeyboardEvent) => { if (shouldHandleSpaceShortcut(e, s.live)) { e.preventDefault(); talkButton(); } };
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("keydown", onKey); teardown(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /* ----------------------------- Ses çıkışı ----------------------------- */
-  function audioCtx() {
-    if (!ctx.current) ctx.current = new AudioContext();
-    if (ctx.current.state === "suspended") ctx.current.resume().catch(() => {});
-    return ctx.current;
-  }
-
-  async function connectSimli(): Promise<boolean> {
-    try {
-      const r = await fetch("/api/simli-token", { method: "POST" });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "jeton alınamadı");
-      const { session_token } = await r.json();
-      const { SimliClient } = await import("simli-client");
-      if (!videoRef.current || !audioRef.current) return false;
-      const c = new SimliClient(session_token, videoRef.current, audioRef.current, null);
-      c.on("silent", () => { const w = silentWaiter.current; silentWaiter.current = null; w?.(); });
-      c.on("error", (d) => set({ notice: "Avatar hatası: " + d }));
-      c.on("stop", () => { if (simli.current === c) { simli.current = null; set({ videoLive: false }); } });
-      await Promise.race([c.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("zaman aşımı")), 20000))]);
-      simli.current = c; set({ videoLive: true });
-      return true;
-    } catch (e) {
-      set({ notice: "Canlı video avatar açılamadı, çizim avatarla devam ediliyor (" + (e as Error).message + ")." });
-      return false;
-    }
-  }
-
-  async function speak(text: string) {
-    const lang = s.lang;
-    set({ phase: "speaking", cap: { officer: text, user: "" } });
-    let pcm: ArrayBuffer | null = null;
-    if (s.cfg?.tts) {
-      try {
-        const r = await fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, lang }) });
-        if (r.ok) pcm = await r.arrayBuffer();
-      } catch { /* tarayıcı sesine düş */ }
-    }
-    if (pcm && pcm.byteLength > 0 && simli.current) {
-      const c = simli.current, bytes = new Uint8Array(pcm);
-      const dur = bytes.length / 32000; // 16 kHz × 2 bayt
-      await new Promise<void>((res) => {
-        let done = false; const fin = () => { if (!done) { done = true; endSpeak.current = null; res(); } };
-        endSpeak.current = fin;
-        setTimeout(() => { silentWaiter.current = fin; }, 600);
-        setTimeout(fin, dur * 1000 + 2500);
-        for (let i = 0; i < bytes.length; i += 6000) c.sendAudioData(bytes.slice(i, i + 6000));
-      });
-      return;
-    }
-    if (pcm && pcm.byteLength > 0) {
-      const ac = audioCtx();
-      const i16 = new Int16Array(pcm.slice(0, pcm.byteLength - (pcm.byteLength % 2)));
-      const buf = ac.createBuffer(1, i16.length, 16000), ch = buf.getChannelData(0);
-      for (let i = 0; i < i16.length; i++) ch[i] = i16[i] / 32768;
-      const node = ac.createBufferSource(); node.buffer = buf;
-      const an = ac.createAnalyser(); an.fftSize = 512; node.connect(an); an.connect(ac.destination);
-      const data = new Uint8Array(an.fftSize);
-      let raf = 0; const meter = () => { an.getByteTimeDomainData(data); let sum = 0; for (const v of data) sum += ((v - 128) / 128) ** 2; levelRef.current = Math.sqrt(sum / data.length) * 3; raf = requestAnimationFrame(meter); };
-      await new Promise<void>((res) => {
-        const fin = () => { cancelAnimationFrame(raf); levelRef.current = 0; src.current = null; endSpeak.current = null; res(); };
-        endSpeak.current = () => { try { node.stop(); } catch {} fin(); };
-        node.onended = fin; src.current = node; node.start(); meter();
-      });
-      return;
-    }
-    // Son çare: tarayıcının kendi sesi
-    await new Promise<void>((res) => {
-      let raf = 0; const t0 = performance.now();
-      const fin = () => { cancelAnimationFrame(raf); levelRef.current = 0; endSpeak.current = null; res(); };
-      try {
-        speechSynthesis.cancel();
-        const u = new SpeechSynthesisUtterance(text);
-        u.lang = lang === "en" ? "en-GB" : "tr-TR";
-        const v = pickVoice(lang); if (v) u.voice = v;
-        u.onend = fin; u.onerror = fin;
-        const wob = () => { const t = performance.now() - t0; levelRef.current = 0.25 + 0.5 * Math.abs(Math.sin(t / 85)) * Math.abs(Math.sin(t / 230 + 1)); raf = requestAnimationFrame(wob); };
-        endSpeak.current = () => { speechSynthesis.cancel(); fin(); };
-        speechSynthesis.speak(u); wob();
-        setTimeout(() => { if (endSpeak.current && !speechSynthesis.speaking) fin(); }, text.length * 110 + 4000);
-      } catch { setTimeout(fin, text.length * 60); }
-    });
-  }
-
-  function stopSpeaking() {
-    try { simli.current?.ClearBuffer(); } catch {}
-    endSpeak.current?.();
-  }
-
-  /* ----------------------------- Ses girişi ----------------------------- */
-  function getRec(): SR | null {
-    if (rec.current) return rec.current;
-    const W = window as unknown as { SpeechRecognition?: SRCtor; webkitSpeechRecognition?: SRCtor };
-    const C = W.SpeechRecognition || W.webkitSpeechRecognition;
-    if (!C) return null;
-    const r = new C(); r.continuous = true; r.interimResults = true;
-    r.onresult = (e) => {
-      let fin = "", par = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) { const x = e.results[i]; if (x.isFinal) fin += x[0].transcript; else par += x[0].transcript; }
-      if (fin) s.heard = (s.heard + " " + fin).trim();
-      set({ cap: { officer: s.cap.officer, user: (s.heard + " " + par).trim() } });
-      armSilence(1800);
-    };
-    r.onerror = (e) => {
-      if (e.error === "not-allowed" || e.error === "service-not-allowed") set({ kb: true, notice: "Mikrofon izni verilmedi. Cevapları yazarak verebilirsiniz." });
-      if (s.phase === "listening" && e.error !== "no-speech" && e.error !== "aborted") set({ phase: "tap" });
-    };
-    r.onend = () => { if (s.phase === "listening") finishListening(); };
-    rec.current = r;
-    return r;
-  }
-  function armSilence(ms: number) { if (silT.current) clearTimeout(silT.current); silT.current = setTimeout(() => { if (s.phase === "listening" && s.heard) stopListening(); }, ms); }
   function listen() {
     if (!s.live) return;
-    stopSpeaking();
-    const r = getRec();
-    if (!r) { set({ kb: true, phase: "tap" }); return; }
-    s.heard = "";
+    voice.stopSpeaking();
     set({ phase: "listening", cap: { officer: s.cap.officer, user: "" } });
-    try { r.lang = s.lang === "en" ? "en-US" : "tr-TR"; r.start(); } catch { /* zaten açık */ }
-    if (silT.current) clearTimeout(silT.current);
-    silT.current = setTimeout(() => { if (s.phase === "listening" && !s.heard) stopListening(); }, 12000);
-  }
-  function stopListening() { if (silT.current) clearTimeout(silT.current); try { rec.current?.stop(); } catch {} setTimeout(() => { if (s.phase === "listening") finishListening(); }, 800); }
-  function finishListening() {
-    if (silT.current) clearTimeout(silT.current);
-    if (s.phase !== "listening") return;
-    const x = s.heard.trim(); s.heard = "";
-    if (!x) { set({ phase: "tap", cap: { officer: s.cap.officer, user: "" } }); return; }
-    send(x);
+    mic.start(s.lang);
   }
   function talkButton() {
     if (!s.live) return;
-    if (s.phase === "listening") stopListening();
+    if (s.phase === "listening") mic.stop();
     else if (s.phase === "speaking" || s.phase === "tap") listen();
   }
 
   /* ------------------------------- Akış ------------------------------- */
   async function officerSay(text: string) {
     s.log.push({ who: "officer", text }); render();
-    await speak(text);
-    if (s.live) { if (getRec()) listen(); else set({ phase: "tap" }); }
+    set({ phase: "speaking", cap: { officer: text, user: "" } });
+    await voice.speak(text, s.lang, !!s.cfg?.tts);
+    if (s.live) { if (mic.isSupported()) listen(); else set({ phase: "tap" }); }
   }
 
   async function start() {
-    audioCtx();
-    stopSpeaking(); try { rec.current?.abort(); } catch {}
-    Object.assign(s, { runId: "", flags: [], log: [], tension: 55, delayH: 0, turns: 0, live: true, result: null, evaluating: false, verdict: "", tab: 0, notice: "", kb: !getRec() });
+    voice.ensureAudio();
+    voice.stopSpeaking();
+    mic.abort();
+    Object.assign(s, { runId: "", flags: [], log: [], tension: 55, delayH: 0, turns: 0, live: true, result: null, evaluating: false, verdict: "", tab: 0, notice: "", kb: !mic.isSupported() });
     set({ phase: "connecting", cap: { officer: "", user: "" } });
     if (window.innerWidth < 900) document.querySelector(".booth")?.scrollIntoView({ behavior: "smooth", block: "start" });
     let opening = s.sc.open[s.lang];
@@ -225,7 +107,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     } catch {
       set({ live: false, phase: "idle", notice: "Bağlantı sorunu. Tekrar deneyin." }); return;
     }
-    if (s.cfg?.simli && s.cfg?.tts && !simli.current) await connectSimli();
+    if (s.cfg?.simli && s.cfg?.tts && !voice.hasSimli()) await voice.connectSimli();
     s.t0 = Date.now();
     if (clock.current) clearInterval(clock.current);
     clock.current = setInterval(render, 1000);
@@ -235,7 +117,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
 
   async function send(text: string) {
     if (!s.live || s.phase === "thinking" || !s.runId) return;
-    stopSpeaking();
+    voice.stopSpeaking();
     s.log.push({ who: "user", text }); s.turns++;
     set({ phase: "thinking", cap: { officer: "", user: text } });
     let r: { say: string; tension: number; delay_hours: number; verdict: string; coach: string } | null = null;
@@ -256,8 +138,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   async function finish(verdict: string) {
     s.live = false;
     if (clock.current) clearInterval(clock.current);
-    if (silT.current) clearTimeout(silT.current);
-    try { rec.current?.abort(); } catch {}
+    mic.abort();
     set({ phase: "done", evaluating: true, verdict, kb: false });
     try {
       const r = await fetch("/api/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runId: s.runId, flags: s.flags }) });
@@ -265,13 +146,13 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     } finally {
       set({ evaluating: false });
       resRef.current?.scrollIntoView({ behavior: "smooth" });
-      setTimeout(() => { simli.current?.stop().catch(() => {}); simli.current = null; set({ videoLive: false }); }, 4000);
+      voice.scheduleDisconnect(4000);
     }
   }
 
   function endByUser() {
     if (!s.live || s.phase === "thinking") return;
-    stopSpeaking();
+    voice.stopSpeaking();
     s.log.push({ who: "system", text: "Kullanıcı simülasyonu bitirdi." });
     finish("bitirildi");
   }
@@ -279,10 +160,8 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   function teardown() {
     s.live = false;
     if (clock.current) clearInterval(clock.current);
-    try { rec.current?.abort(); } catch {}
-    stopSpeaking();
-    simli.current?.stop().catch(() => {}); simli.current = null;
-    ctx.current?.close().catch(() => {});
+    mic.abort();
+    voice.dispose();
   }
 
   function pickScenario(i: number) {
