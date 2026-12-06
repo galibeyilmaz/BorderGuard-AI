@@ -126,12 +126,12 @@ function scriptedTurn(s: Scenario, lang: Lang, history: Turn[], tension: number)
   const last = [...history].reverse().find((t) => t.who === "user")?.text ?? "";
   const userTurns = history.filter((t) => t.who === "user").length;
   const good = /çeki|packing|palet|pallet|kantar|tart|weigh|tutanak|report|müşavir|broker|düzelt|correct|a\.?tr|fatura|invoice|teknik|muayene|inspect|kefil|belge|document|firma|company/i.test(last);
-  const bad = /rüşvet|hediye|para ver|gift|money|bilmiyorum|don't know/i.test(last);
+  const bad = /rüşvet|hediye|para ver|gift|money/i.test(last);
   const q = s.script[lang]?.length ? s.script[lang] : s.script.tr?.length && lang === "tr" ? s.script.tr : GENERIC_SCRIPT[lang];
   if (bad) return { say: lang === "en" ? "That is not acceptable. I am writing a report and refusing entry." : "Bu kabul edilemez. Tutanak tutuyorum, girişinizi reddediyorum.", tension: Math.min(100, tension + 40), delay_hours: 24, verdict: "geri_cevirme", coach: "Rüşvet veya baskı imâsı her zaman en kötü sonuçtur." };
   const done = userTurns > q.length;
   return {
-    say: done ? (lang === "en" ? "Your explanations are recorded. You may proceed after the check." : "Açıklamalarınız kayda geçti. Kontrolden sonra geçebilirsiniz.") : q[userTurns - 1],
+    say: done ? (lang === "en" ? "Your explanations are recorded. You may proceed after the check." : "Açıklamalarınız kayda geçti. Kontrolden sonra geçebilirsiniz.") : q[Math.max(0, userTurns - 1)],
     tension: Math.max(0, Math.min(100, tension + (good ? -15 : 12))),
     delay_hours: good ? 1 : 6,
     verdict: done ? "serbest" : "devam",
