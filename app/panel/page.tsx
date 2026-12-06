@@ -169,7 +169,7 @@ export default async function Panel() {
               <h2>Son tatbikatlar</h2>
               <div className="scroll"><table>
                 <thead><tr><th>Şoför</th><th>Senaryo</th><th>Sonuç</th><th className="n">Puan</th></tr></thead>
-                <tbody>{sessions.slice(0, 8).map((x) => { const v = VERDICT[x.verdict] ?? [x.verdict, "y"]; return <tr key={x.id}><td>{names.get(x.userId)}<br /><span className="small">{fmtDate(x.createdAt)}</span></td><td>{scs.find((s) => s.id === x.scenarioId)?.name ?? "Silinmiş senaryo"}</td><td><span className={"pill " + v[1]}>{v[0]}</span></td><td className="n">{x.total}</td></tr>; })}</tbody>
+                <tbody>{sessions.slice(0, 8).map((x) => { const v = VERDICT[x.verdict] ?? [x.verdict, "y"]; return <tr key={x.id}><td><Link href={`/panel/driver/${x.userId}`}>{names.get(x.userId)}</Link><br /><span className="small">{fmtDate(x.createdAt)}</span></td><td>{scs.find((s) => s.id === x.scenarioId)?.name ?? "Silinmiş senaryo"}</td><td><span className={"pill " + v[1]}>{v[0]}</span></td><td className="n">{x.total}</td></tr>; })}</tbody>
               </table></div>
             </div>
           </div>

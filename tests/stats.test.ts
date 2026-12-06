@@ -17,20 +17,22 @@ const mkSession = (id: string, userId: string, total: number, createdAt: string)
   transcript: [], createdAt,
 });
 
-describe("#8 companyStats yönetici tatbikatlarını şoför istatistiklerinden ayırır", () => {
+describe("#8 companyStats aktif şoför sayısını korurken tüm tatbikatlarla paneli günceller", () => {
   const now = Date.parse("2026-02-01T12:00:00.000Z");
 
-  it("şoför yokken yöneticinin yaptığı deneme aktif şoför sayısını 1/0 yapmaz", () => {
+  it("şoför yokken yöneticinin tatbikatı aktif şoförü 1/0 yapmaz ama tamamlanan tatbikat ve ortalama puanı günceller", () => {
     const users = [mkUser("mgr", "manager")];
-    const sessions = [mkSession("s1", "mgr", 95, "2026-01-30T10:00:00.000Z")];
+    const sessions = [mkSession("s1", "mgr", 95, "2026-02-01T12:00:00.000Z")];
     const st = companyStats(users, sessions, SCENARIOS, now);
     assert.equal(st.kpi.drivers, 0);
     assert.equal(st.kpi.activeDrivers, 0);
-    assert.equal(st.kpi.sessions30, 0);
-    assert.equal(st.kpi.avg30, null);
+    assert.equal(st.kpi.sessions30, 1);
+    assert.equal(st.kpi.avg30, 95);
+    assert.equal(st.weeks[7].n, 1);
+    assert.equal(st.byScenario.find((x) => x.id === "agirlik")?.n, 1);
   });
 
-  it("yöneticinin tatbikatı filo ortalamasını ve aktif şoför oranını bozmaz", () => {
+  it("yönetici ve şoför tatbikatları birlikte KPI ve puanları günceller, aktif şoför yalnızca şoförleri sayar", () => {
     const users = [mkUser("mgr", "manager"), mkUser("drv", "driver")];
     const sessions = [
       mkSession("s1", "mgr", 100, "2026-01-30T10:00:00.000Z"),
@@ -39,9 +41,9 @@ describe("#8 companyStats yönetici tatbikatlarını şoför istatistiklerinden 
     const st = companyStats(users, sessions, SCENARIOS, now);
     assert.equal(st.kpi.drivers, 1);
     assert.equal(st.kpi.activeDrivers, 1);
-    assert.equal(st.kpi.sessions30, 1);
-    assert.equal(st.kpi.avg30, 40);
-    assert.equal(st.kpi.rejectRate30, 100);
-    assert.equal(st.byScenario.find((x) => x.id === "agirlik")?.n, 1);
+    assert.equal(st.kpi.sessions30, 2);
+    assert.equal(st.kpi.avg30, 70);
+    assert.equal(st.kpi.rejectRate30, 50);
+    assert.equal(st.byScenario.find((x) => x.id === "agirlik")?.n, 2);
   });
 });

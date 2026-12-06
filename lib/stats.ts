@@ -17,12 +17,11 @@ export function weakest(ss: SessionSummary[]): string | null {
 export function companyStats(users: UserRow[], sessions: SessionSummary[], scenarios: Scenario[], now = Date.now()) {
   const drivers = users.filter((u) => u.role === "driver");
   const driverIds = new Set(drivers.map((d) => d.id));
-  const ds = sessions.filter((s) => driverIds.has(s.userId));
-  const in30 = ds.filter((s) => now - Date.parse(s.createdAt) < 30 * DAY);
-  const prev30 = ds.filter((s) => { const a = now - Date.parse(s.createdAt); return a >= 30 * DAY && a < 60 * DAY; });
+  const in30 = sessions.filter((s) => now - Date.parse(s.createdAt) < 30 * DAY);
+  const prev30 = sessions.filter((s) => { const a = now - Date.parse(s.createdAt); return a >= 30 * DAY && a < 60 * DAY; });
   const kpi = {
     drivers: drivers.length,
-    activeDrivers: new Set(in30.map((s) => s.userId)).size,
+    activeDrivers: new Set(in30.filter((s) => driverIds.has(s.userId)).map((s) => s.userId)).size,
     sessions30: in30.length,
     avg30: avg(in30.map((s) => s.total)),
     avgPrev30: avg(prev30.map((s) => s.total)),
@@ -32,17 +31,17 @@ export function companyStats(users: UserRow[], sessions: SessionSummary[], scena
   };
   const weeks = Array.from({ length: 8 }, (_, i) => {
     const end = now - (7 - i) * 7 * DAY, start = end - 7 * DAY;
-    const w = ds.filter((s) => { const t = Date.parse(s.createdAt); return t >= start && t < end; });
+    const w = sessions.filter((s) => { const t = Date.parse(s.createdAt); return t >= start && (i === 7 ? t <= end : t < end); });
     return { label: new Date(start + DAY).toLocaleDateString("tr-TR", { day: "numeric", month: "short" }), avg: avg(w.map((s) => s.total)), n: w.length };
   });
-  const recent = in30.length ? in30 : ds;
+  const recent = in30.length ? in30 : sessions;
   const dims = DIMS.map(([k, label]) => ({ key: k, label, avg: avg(recent.map((s) => s[k as Dim])) }));
   const byScenario = scenarios.map((sc) => {
-    const ss = ds.filter((s) => s.scenarioId === sc.id);
+    const ss = sessions.filter((s) => s.scenarioId === sc.id);
     return { id: sc.id, name: sc.name, tag: sc.tag, builtin: !!sc.builtin, n: ss.length, avg: avg(ss.map((s) => s.total)), reject: ss.length ? Math.round((ss.filter((s) => s.verdict === "geri_cevirme").length / ss.length) * 100) : null };
   });
   const table = drivers.map((d) => {
-    const ss = ds.filter((s) => s.userId === d.id); // yeni → eski
+    const ss = sessions.filter((s) => s.userId === d.id); // yeni → eski
     const firsts = ss.slice(-3), lasts = ss.slice(0, 3);
     return {
       id: d.id, name: d.name, email: d.email, n: ss.length, avg: avg(ss.map((s) => s.total)), last: ss[0]?.total ?? null, lastAt: ss[0]?.createdAt ?? null,
