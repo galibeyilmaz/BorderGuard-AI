@@ -17,4 +17,11 @@ describe("evrak kontrol arayüzü ve gezinme menüsü", () => {
     assert.ok(ui.includes("/api/doc-check/extract"));
     assert.ok(ui.includes("/api/doc-check"));
   });
+
+  it("filo yöneticisi paneli ve şoför detay sayfası evrak kontrollerini listeler", () => {
+    const panel = readFileSync("app/panel/page.tsx", "utf8");
+    const driver = readFileSync("app/panel/driver/[id]/page.tsx", "utf8");
+    assert.ok(panel.includes("listDocChecks"));
+    assert.ok(driver.includes("listDocChecks"));
+  });
 });
