@@ -2,12 +2,12 @@ import { NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { isDuplicateEmailError, repo } from "@/lib/db";
 import { startSession, flag } from "@/lib/auth";
-import { bad, body, isEmail, str } from "@/lib/http";
+import { bad, body, clientIp, isEmail, str } from "@/lib/http";
 import { allow } from "@/lib/ratelimit";
 
 export async function POST(req: Request) {
   if (!flag("ALLOW_SIGNUP")) return bad("Yeni hesap açılışı kapalı.", 403);
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0] ?? "local";
+  const ip = clientIp(req);
   if (!allow("signup:" + ip, 5, 60 * 60e3)) return bad("Çok fazla deneme.", 429);
   const b = await body(req);
   const company = str(b.company, 120), name = str(b.name, 120), email = str(b.email).toLowerCase(), password = str(b.password, 200);

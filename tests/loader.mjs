@@ -20,6 +20,9 @@ function tryFile(base) {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === "next/server" || specifier === "next/headers") {
+      return nextResolve(specifier + ".js", context);
+    }
     if (specifier.startsWith("@/")) {
       const url = tryFile(resolve(root, specifier.slice(2)));
       if (url) return { url, shortCircuit: true };
