@@ -37,8 +37,15 @@ function defaultCtor(): SRCtor | null {
   return W.SpeechRecognition || W.webkitSpeechRecognition || null;
 }
 
+const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
 export function shouldHandleSpaceShortcut(e: { code: string; target: EventTarget | null }, live: boolean): boolean {
-  return e.code === "Space" && live && (typeof document !== "undefined" ? e.target === document.body : false);
+  if (e.code !== "Space" || !live) return false;
+  const el = e.target as { tagName?: string; isContentEditable?: boolean } | null;
+  if (!el) return true;
+  if (el.isContentEditable) return false;
+  if (typeof el.tagName === "string" && EDITABLE_TAGS.has(el.tagName.toUpperCase())) return false;
+  return true;
 }
 
 export function createSpeechInput(deps: SpeechInputDeps) {
@@ -49,7 +56,14 @@ export function createSpeechInput(deps: SpeechInputDeps) {
   let rec: SR | null = null;
   let active = false;
   let heard = "";
+  let interim = "";
   let silT: ReturnType<typeof setTimeout> | null = null;
+  let stopT: ReturnType<typeof setTimeout> | null = null;
+
+  function clearTimers() {
+    if (silT) { clearTimeout(silT); silT = null; }
+    if (stopT) { clearTimeout(stopT); stopT = null; }
+  }
 
   function getRec(): SR | null {
     if (rec) return rec;
@@ -66,7 +80,8 @@ export function createSpeechInput(deps: SpeechInputDeps) {
         else par += x[0].transcript;
       }
       if (fin) heard = (heard + " " + fin).trim();
-      deps.onPartial((heard + " " + par).trim());
+      interim = par.trim();
+      deps.onPartial((heard + " " + interim).trim());
       armSilence(silenceMs);
     };
     r.onerror = (e) => deps.onError(e.error);
@@ -77,15 +92,16 @@ export function createSpeechInput(deps: SpeechInputDeps) {
 
   function armSilence(ms: number) {
     if (silT) clearTimeout(silT);
-    silT = setTimeout(() => { if (active && heard) stop(); }, ms);
+    silT = setTimeout(() => { if (active && (heard || interim)) stop(); }, ms);
   }
 
   function finish() {
-    if (silT) clearTimeout(silT);
+    clearTimers();
     if (!active) return;
     active = false;
-    const x = heard.trim();
+    const x = (heard + " " + interim).trim();
     heard = "";
+    interim = "";
     if (!x) { deps.onEmpty(); return; }
     deps.onFinal(x);
   }
@@ -93,24 +109,29 @@ export function createSpeechInput(deps: SpeechInputDeps) {
   function start(lang: Lang): boolean {
     const r = getRec();
     if (!r) { deps.onUnsupported(); return false; }
+    clearTimers();
     heard = "";
+    interim = "";
     active = true;
     try { r.lang = lang === "en" ? "en-US" : "tr-TR"; r.start(); } catch { /* zaten açık */ }
-    if (silT) clearTimeout(silT);
-    silT = setTimeout(() => { if (active && !heard) stop(); }, idleMs);
+    silT = setTimeout(() => { if (active && !heard && !interim) stop(); }, idleMs);
     return true;
   }
 
   function stop() {
-    if (silT) clearTimeout(silT);
+    if (silT) { clearTimeout(silT); silT = null; }
     try { rec?.stop(); } catch {}
-    setTimeout(() => { if (active) finish(); }, 800);
+    if (active) {
+      if (stopT) clearTimeout(stopT);
+      stopT = setTimeout(() => { if (active) finish(); }, 800);
+    }
   }
 
   function abort() {
     active = false;
     heard = "";
-    if (silT) clearTimeout(silT);
+    interim = "";
+    clearTimers();
     try { rec?.abort(); } catch {}
   }
 
