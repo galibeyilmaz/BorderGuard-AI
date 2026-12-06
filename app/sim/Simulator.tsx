@@ -1,9 +1,11 @@
 "use client";
 import { useEffect, useReducer, useRef } from "react";
+import { useRouter } from "next/navigation";
 import Avatar, { type Phase } from "../components/Avatar";
 import type { PublicScenario, Lang, Mode } from "@/lib/scenarios";
 import { createOfficerVoice } from "./officer-voice";
 import { createSpeechInput, shouldHandleSpaceShortcut } from "./speech-input";
+import { canFinishDrill, scenarioName } from "./sim-helpers";
 
 type Cfg = { llm: boolean; model: string | null; tts: boolean; simli: boolean; db: string };
 type LogItem = { who: "officer" | "user" | "coach" | "system"; text: string };
@@ -22,6 +24,7 @@ const PH: Record<Phase, [string, string]> = {
 };
 
 export default function Simulator({ scenarios, recent, defaultMode }: { scenarios: PublicScenario[]; recent: Recent[]; defaultMode: Mode }) {
+  const router = useRouter();
   const [, render] = useReducer((x: number) => x + 1, 0);
   const s = useRef({
     cfg: null as Cfg | null,
@@ -154,7 +157,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     try {
       const r = await fetch("/api/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runId: s.runId, flags: s.flags }) });
       if (s.runGen !== gen) return;
-      if (r.ok) set({ result: await r.json() }); else set({ notice: (await r.json().catch(() => ({}))).error || "Değerlendirme alınamadı." });
+      if (r.ok) { set({ result: await r.json() }); router.refresh(); } else set({ notice: (await r.json().catch(() => ({}))).error || "Değerlendirme alınamadı." });
     } finally {
       if (s.runGen === gen) {
         set({ evaluating: false });
@@ -165,7 +168,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   }
 
   function endByUser() {
-    if (!s.live || s.phase === "thinking") return;
+    if (!canFinishDrill(s)) return;
     voice.stopSpeaking();
     s.log.push({ who: "system", text: "Kullanıcı simülasyonu bitirdi." });
     finish("bitirildi");
@@ -216,7 +219,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
               <button aria-pressed={s.lang === "en"} disabled={s.live} onClick={() => set({ lang: "en" })}>English</button>
             </div>
             <button className="go" onClick={start} disabled={!cfg || s.phase === "connecting" || s.phase === "thinking"}>{s.t0 ? "Yeniden başlat" : "Simülasyonu başlat"}</button>
-            <button className="ghost" onClick={endByUser} disabled={!s.live}>Bitir ve puanla</button>
+            <button className="ghost" onClick={endByUser} disabled={!canFinishDrill(s)}>Bitir ve puanla</button>
           </div>
           <p className="small eng">{engine}</p>
         </div>
@@ -324,7 +327,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
             <h2 className="h2">Son tatbikatlarım</h2>
             <div className="scroll"><table>
               <thead><tr><th>Tarih</th><th>Senaryo</th><th>Mod</th><th>Sonuç</th><th className="n">Puan</th></tr></thead>
-              <tbody>{recent.map((r) => <tr key={r.id}><td>{new Date(r.createdAt).toLocaleDateString("tr-TR")}</td><td>{scenarios.find((x) => x.id === r.scenarioId)?.name}</td><td>{r.mode === "ops" ? "Operasyon" : "Şoför"}</td><td>{VERDICT[r.verdict] ?? r.verdict}</td><td className="n">{r.total}</td></tr>)}</tbody>
+              <tbody>{recent.map((r) => <tr key={r.id}><td>{new Date(r.createdAt).toLocaleDateString("tr-TR")}</td><td>{scenarioName(scenarios, r.scenarioId)}</td><td>{r.mode === "ops" ? "Operasyon" : "Şoför"}</td><td>{VERDICT[r.verdict] ?? r.verdict}</td><td className="n">{r.total}</td></tr>)}</tbody>
             </table></div>
           </div>
         </section>
