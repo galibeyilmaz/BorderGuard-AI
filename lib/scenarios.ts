@@ -131,5 +131,3 @@ export function publicScenario(s: Scenario): PublicScenario {
 export function docsText(s: Scenario): string {
   return s.docs.map((d) => `${d.t} (${d.no}): ` + d.f.map((f) => `${f[1]}=${f[2]}`).join("; ")).join("\n");
 }
-
-export const MODE_LABEL: Record<Mode, string> = { driver: "Şoför modu", ops: "Operasyon modu" };

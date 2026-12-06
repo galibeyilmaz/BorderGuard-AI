@@ -42,8 +42,7 @@ export async function POST(req: Request) {
     companyId: u.companyId, userId: u.id, scenarioId: s.id, mode, lang, verdict, total, ikna: e.ikna, evrak, mevzuat: e.mevzuat, sure,
     minutes: Math.round(minutes * 10) / 10, turns, delayHours, feedback: { guclu: e.guclu, gelistir: e.gelistir, ideal: e.ideal, issues }, transcript: history,
   });
-  const saved = true;
   // Tatbikat bittiği için cevaplar artık gösterilebilir.
   const reveal = s.issues.map((i, k) => ({ ...issues[k], fields: i.fields }));
-  return NextResponse.json({ total, ikna: e.ikna, evrak, mevzuat: e.mevzuat, sure, weights: w, flagScore, falseFlags, issues: reveal, guclu: e.guclu, gelistir: e.gelistir, ideal: e.ideal, qa: qaPairs(history).map((p, i) => ({ ...p, ideal: e.ideals[i] ?? "" })), saved });
+  return NextResponse.json({ total, ikna: e.ikna, evrak, mevzuat: e.mevzuat, sure, weights: w, falseFlags, issues: reveal, guclu: e.guclu, gelistir: e.gelistir, ideal: e.ideal, qa: qaPairs(history).map((p, i) => ({ ...p, ideal: e.ideals[i] ?? "" })) });
 }

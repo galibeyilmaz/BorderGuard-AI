@@ -4,6 +4,5 @@ node_modules
 .env.local
 *.tsbuildinfo
 next-env.d.ts
-Student_Hackathon_Technical_Brief — копия.docx
-$udent_Hackathon_Technical_Brief \342\200\224 \320\272\320\276\320\277\320\270\321\217.docx
+.DS_Store
 *.docx

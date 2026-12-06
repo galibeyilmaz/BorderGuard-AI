@@ -6,7 +6,7 @@ import type { PublicScenario, Lang, Mode } from "@/lib/scenarios";
 
 type Cfg = { llm: boolean; model: string | null; tts: boolean; simli: boolean; db: string };
 type LogItem = { who: "officer" | "user" | "coach" | "system"; text: string };
-type Result = { total: number; ikna: number; evrak: number; mevzuat: number; sure: number; weights: number[]; falseFlags: number; issues: { title: string; explain: string; found: boolean; fields?: string[] }[]; guclu: string[]; gelistir: string[]; ideal: string; qa?: { q: string; a: string; ideal: string }[]; saved: boolean };
+type Result = { total: number; ikna: number; evrak: number; mevzuat: number; sure: number; weights: number[]; falseFlags: number; issues: { title: string; explain: string; found: boolean; fields?: string[] }[]; guclu: string[]; gelistir: string[]; ideal: string; qa?: { q: string; a: string; ideal: string }[] };
 type Recent = { id: string; scenarioId: string; total: number; verdict: string; createdAt: string; mode: string };
 
 // Tarayıcı konuşma tanıma (Chrome / Edge / Safari)
@@ -385,7 +385,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
               const rows: [string, number, number][] = [["İkna başarısı", r.ikna, r.weights[0]], ["Evrak tutarlılığı tespiti", r.evrak, r.weights[1]], ["Mevzuat ve prosedür", r.mevzuat, r.weights[2]], ["Kriz süresi", r.sure, r.weights[3]]];
               return (<>
                 <h2 className="rt">{r.total >= 75 ? "Sınırı geçtiniz" : r.total >= 50 ? "Geçtiniz, ama pahalıya mal oldu" : "Bu tutumla araç sınırda bekler"}</h2>
-                <p className="small">{VERDICT[s.verdict] ?? s.verdict} · {s.mode === "driver" ? "Şoför modu" : "Operasyon modu"} · {s.turns} tur · simüle bekleme {Math.round(s.delayH)} saat{r.saved ? " · kayda geçti" : ""}</p>
+                <p className="small">{VERDICT[s.verdict] ?? s.verdict} · {s.mode === "driver" ? "Şoför modu" : "Operasyon modu"} · {s.turns} tur · simüle bekleme {Math.round(s.delayH)} saat · kayda geçti</p>
                 <div className="score">
                   <div className="big"><div><b>{r.total}</b><div className="small">/ 100 genel puan</div></div></div>
                   <div>
