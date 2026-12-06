@@ -8,6 +8,7 @@ import Nav from "../../../components/Nav";
 
 export const dynamic = "force-dynamic";
 const VERDICT: Record<string, string> = { serbest: "Geçti", muayene: "Muayene", geri_cevirme: "Geri çevrildi", bitirildi: "Yarıda bıraktı" };
+const CHECK_STATUS: Record<string, [string, string]> = { ok: ["Hazır", "g"], warn: ["Uyarı", "y"], fail: ["Çelişki var", "r"] };
 
 export default async function DriverPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -17,7 +18,12 @@ export default async function DriverPage({ params }: { params: Promise<{ id: str
   const r = repo();
   const d = await r.getUserById(id);
   if (!d || d.companyId !== u.companyId) notFound();
-  const [company, ss, scs] = await Promise.all([r.getCompanyName(u.companyId), r.listSessions(u.companyId, id), scenariosFor(u.companyId)]);
+  const [company, ss, scs, checks] = await Promise.all([
+    r.getCompanyName(u.companyId),
+    r.listSessions(u.companyId, id),
+    scenariosFor(u.companyId),
+    r.listDocChecks(u.companyId, { userId: id, limit: 15 }),
+  ]);
   const avg = (k: (typeof DIMS)[number][0]) => (ss.length ? Math.round(ss.reduce((a, s) => a + s[k], 0) / ss.length) : null);
   const w = weakest(ss.slice(0, 5));
   return (
@@ -49,6 +55,42 @@ export default async function DriverPage({ params }: { params: Promise<{ id: str
                 </div>
               </details>
             ))}
+          </div>
+
+          <h2 style={{ fontSize: 26, fontWeight: 600, margin: "28px 0 8px" }}>Evrak kontrolleri ({checks.length})</h2>
+          {!checks.length && <p className="small">Bu şoför henüz evrak kontrolü yüklemedi.</p>}
+          <div className="list">
+            {checks.map((c) => {
+              const [lbl, cls] = CHECK_STATUS[c.status] ?? [c.status, "y"];
+              const issues = c.findings.filter((f) => f.severity !== "ok");
+              return (
+                <details key={c.id} className="sess">
+                  <summary>
+                    <span className={"pill " + cls}>{lbl}</span>
+                    <span>{c.docCount} belge · {c.errorCount} çelişki, {c.warnCount} uyarı</span>
+                    <span className="small">{new Date(c.createdAt).toLocaleString("tr-TR", { dateStyle: "medium", timeStyle: "short" })}</span>
+                  </summary>
+                  <div className="body">
+                    <p className="small" style={{ marginTop: 0 }}>{c.summary}</p>
+                    {issues.length > 0 ? (
+                      <div className="list">
+                        {issues.map((f) => (
+                          <div key={f.id} className="tr">
+                            <b>{f.title}</b>
+                            <p className="small">{f.detail}</p>
+                            {f.docs.length > 0 && (
+                              <p className="mono small">{f.docs.map((d) => `${d.label}: ${d.value}`).join("  ↔  ")}</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="small">Tüm kontroller uyumlu geçti.</p>
+                    )}
+                  </div>
+                </details>
+              );
+            })}
           </div>
         </div>
       </main>

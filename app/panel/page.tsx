@@ -9,6 +9,7 @@ import AddDriver from "./AddDriver";
 
 export const dynamic = "force-dynamic";
 const VERDICT: Record<string, [string, string]> = { serbest: ["Geçti", "g"], muayene: ["Muayene", "y"], geri_cevirme: ["Geri çevrildi", "r"], bitirildi: ["Yarıda bıraktı", "y"] };
+const CHECK_STATUS: Record<string, [string, string]> = { ok: ["Hazır", "g"], warn: ["Uyarı", "y"], fail: ["Çelişki var", "r"] };
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("tr-TR", { day: "numeric", month: "short" });
 const delta = (a: number | null, b: number | null, invert = false) => {
   if (a == null || b == null) return null;
@@ -22,8 +23,15 @@ export default async function Panel() {
   if (!u) redirect("/");
   if (u.role !== "manager") redirect("/sim");
   const r = repo();
-  const [company, users, sessions, scs] = await Promise.all([r.getCompanyName(u.companyId), r.listUsers(u.companyId), r.listSessionSummaries(u.companyId), scenariosFor(u.companyId)]);
+  const [company, users, sessions, scs, checks] = await Promise.all([
+    r.getCompanyName(u.companyId),
+    r.listUsers(u.companyId),
+    r.listSessionSummaries(u.companyId),
+    scenariosFor(u.companyId),
+    r.listDocChecks(u.companyId, { limit: 15 }),
+  ]);
   const st = companyStats(users, sessions, scs);
+  const failedChecks = checks.filter((c) => c.status === "fail").length;
   const names = new Map(users.map((x) => [x.id, x.name]));
   const weakDim = [...st.dims].filter((d) => d.avg != null).sort((a, b) => a.avg! - b.avg!)[0];
   const risky = st.table.filter((d) => d.avg != null && d.avg < 50);
@@ -94,6 +102,60 @@ export default async function Panel() {
           </div>
         </section>
 
+        <section className="band" style={{ paddingTop: 0 }}>
+          <div className="wrap card">
+            <div className="head">
+              <div>
+                <h2>Son evrak kontrolleri</h2>
+                <p className="small">{checks.length ? `${checks.length} son kontrol${failedChecks ? ` · ${failedChecks} kontrolde kritik çelişki var` : " · kritik çelişki yok"}` : "Henüz evrak kontrolü yapılmadı."}</p>
+              </div>
+              <Link href="/evrak-kontrol">Evrak kontrol ekranı →</Link>
+            </div>
+            {checks.length > 0 && (
+              <div className="chkList">
+                {checks.map((c) => {
+                  const [lbl, cls] = CHECK_STATUS[c.status] ?? [c.status, "y"];
+                  const issues = c.findings.filter((f) => f.severity !== "ok");
+                  return (
+                    <details key={c.id} className="chk">
+                      <summary>
+                        <span className={"pill " + cls}>{lbl}</span>
+                        <span>
+                          <Link href={`/panel/driver/${c.userId}`}>{names.get(c.userId) ?? "Kullanıcı"}</Link>
+                          {" · "}{c.docCount} belge · {c.errorCount} çelişki, {c.warnCount} uyarı
+                        </span>
+                        <span className="small">{fmtDate(c.createdAt)}</span>
+                      </summary>
+                      <div className="chkBody">
+                        <p className="small" style={{ margin: "0 0 8px" }}>{c.summary}</p>
+                        {issues.length > 0 ? (
+                          <div className="chkFindings">
+                            {issues.map((f) => (
+                              <div key={f.id} className={"chkF " + (f.severity === "error" ? "r" : "y")}>
+                                <b>{f.title}</b>
+                                <p className="small" style={{ margin: "2px 0 4px" }}>{f.detail}</p>
+                                {f.docs.length > 0 && (
+                                  <div className="chkPairs">
+                                    {f.docs.map((d, i) => (
+                                      <span key={d.docId + "-" + i} className="mono">{d.label}: <b>{d.value}</b></span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="small">Tüm tekil ve çapraz kontroller uyumlu geçti.</p>
+                        )}
+                      </div>
+                    </details>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+
         <section className="band two" style={{ paddingTop: 0 }}>
           <div className="wrap g2">
             <div className="card">
@@ -107,7 +169,7 @@ export default async function Panel() {
               <h2>Son tatbikatlar</h2>
               <div className="scroll"><table>
                 <thead><tr><th>Şoför</th><th>Senaryo</th><th>Sonuç</th><th className="n">Puan</th></tr></thead>
-                <tbody>{sessions.slice(0, 8).map((x) => { const v = VERDICT[x.verdict] ?? [x.verdict, "y"]; return <tr key={x.id}><td>{names.get(x.userId)}<br /><span className="small">{fmtDate(x.createdAt)}</span></td><td>{scs.find((s) => s.id === x.scenarioId)?.name ?? "Silinmiş senaryo"}</td><td><span className={"pill " + v[1]}>{v[0]}</span></td><td className="n">{x.total}</td></tr>; })}</tbody>
+                <tbody>{sessions.slice(0, 8).map((x) => { const v = VERDICT[x.verdict] ?? [x.verdict, "y"]; return <tr key={x.id}><td><Link href={`/panel/driver/${x.userId}`}>{names.get(x.userId)}</Link><br /><span className="small">{fmtDate(x.createdAt)}</span></td><td>{scs.find((s) => s.id === x.scenarioId)?.name ?? "Silinmiş senaryo"}</td><td><span className={"pill " + v[1]}>{v[0]}</span></td><td className="n">{x.total}</td></tr>; })}</tbody>
               </table></div>
             </div>
           </div>
@@ -128,7 +190,16 @@ export default async function Panel() {
 .drow{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1fr) 2.5em;gap:10px;align-items:center;margin:10px 0}
 .drow b{text-align:right;font-variant-numeric:tabular-nums}
 .head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
-@media(max-width:520px){.wk span{font-size:10px}.weeks{gap:3px}}
+.chkList{display:grid;gap:8px;margin-top:8px}
+.chk{border:1px solid var(--line);border-radius:10px;background:var(--paper)}
+.chk summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 12px;align-items:center;padding:10px 12px;cursor:pointer;min-height:44px}
+.chkBody{padding:0 12px 12px}
+.chkFindings{display:grid;gap:8px}
+.chkF{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:8px;padding:8px 10px}
+.chkF.r{border-left-color:var(--red)}.chkF.y{border-left-color:var(--yel)}
+.chkPairs{display:flex;flex-wrap:wrap;gap:6px;font-size:13px}
+.chkPairs span{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:3px 8px}
+@media(max-width:520px){.wk span{font-size:10px}.weeks{gap:3px}.chk summary{grid-template-columns:auto minmax(0,1fr)}}
 `}</style>
     </>
   );
