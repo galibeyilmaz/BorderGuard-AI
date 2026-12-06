@@ -3,7 +3,7 @@ import { currentUser } from "@/lib/auth";
 import { repo } from "@/lib/db";
 import { findScenario } from "@/lib/catalog";
 import { type Mode } from "@/lib/scenarios";
-import { evaluate, type Turn } from "@/lib/llm";
+import { evaluate, qaPairs, type Turn } from "@/lib/llm";
 import { bad, body } from "@/lib/http";
 import { allow } from "@/lib/ratelimit";
 
@@ -21,7 +21,10 @@ export async function POST(req: Request) {
   const flags: string[] = (Array.isArray(b.flags) ? b.flags : []).map(String).slice(0, 60);
   const minutes = Math.max(0, Math.min(120, Number(b.minutes) || 0));
   const delayHours = Math.max(0, Math.min(500, Number(b.delayHours) || 0));
-  const tension = Math.max(0, Math.min(100, Number(b.tension) || 50));
+  const tension = Math.max(0, Math.min(100, typeof b.tension === "number" && Number.isFinite(b.tension) ? b.tension : 50));
+  const turns = history.filter((t) => t.who === "user").length;
+  // Cevapsız çağrı cevap anahtarını (issues.fields) sızdırmasın.
+  if (turns === 0) return bad("Değerlendirme için en az bir cevap verin.");
 
   const found = s.issues.map((i) => i.fields.some((f) => flags.includes(f)));
   const all = new Set(s.issues.flatMap((i) => i.fields));
@@ -35,16 +38,12 @@ export async function POST(req: Request) {
   const total = Math.round(e.ikna * w[0] + evrak * w[1] + e.mevzuat * w[2] + sure * w[3]);
   const issues = s.issues.map((i, k) => ({ title: i.title, explain: i.explain, found: found[k] }));
 
-  const turns = history.filter((t) => t.who === "user").length;
-  let saved = false;
-  if (turns > 0) {
-    await repo().insertSession({
-      companyId: u.companyId, userId: u.id, scenarioId: s.id, mode, lang, verdict, total, ikna: e.ikna, evrak, mevzuat: e.mevzuat, sure,
-      minutes: Math.round(minutes * 10) / 10, turns, delayHours, feedback: { guclu: e.guclu, gelistir: e.gelistir, ideal: e.ideal, issues }, transcript: history,
-    });
-    saved = true;
-  }
+  await repo().insertSession({
+    companyId: u.companyId, userId: u.id, scenarioId: s.id, mode, lang, verdict, total, ikna: e.ikna, evrak, mevzuat: e.mevzuat, sure,
+    minutes: Math.round(minutes * 10) / 10, turns, delayHours, feedback: { guclu: e.guclu, gelistir: e.gelistir, ideal: e.ideal, issues }, transcript: history,
+  });
+  const saved = true;
   // Tatbikat bittiği için cevaplar artık gösterilebilir.
   const reveal = s.issues.map((i, k) => ({ ...issues[k], fields: i.fields }));
-  return NextResponse.json({ total, ikna: e.ikna, evrak, mevzuat: e.mevzuat, sure, weights: w, flagScore, falseFlags, issues: reveal, guclu: e.guclu, gelistir: e.gelistir, ideal: e.ideal, saved });
+  return NextResponse.json({ total, ikna: e.ikna, evrak, mevzuat: e.mevzuat, sure, weights: w, flagScore, falseFlags, issues: reveal, guclu: e.guclu, gelistir: e.gelistir, ideal: e.ideal, qa: qaPairs(history).map((p, i) => ({ ...p, ideal: e.ideals[i] ?? "" })), saved });
 }

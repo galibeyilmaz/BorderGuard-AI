@@ -6,7 +6,7 @@ import type { PublicScenario, Lang, Mode } from "@/lib/scenarios";
 
 type Cfg = { llm: boolean; model: string | null; tts: boolean; simli: boolean; db: string };
 type LogItem = { who: "officer" | "user" | "coach" | "system"; text: string };
-type Result = { total: number; ikna: number; evrak: number; mevzuat: number; sure: number; weights: number[]; falseFlags: number; issues: { title: string; explain: string; found: boolean; fields?: string[] }[]; guclu: string[]; gelistir: string[]; ideal: string; saved: boolean };
+type Result = { total: number; ikna: number; evrak: number; mevzuat: number; sure: number; weights: number[]; falseFlags: number; issues: { title: string; explain: string; found: boolean; fields?: string[] }[]; guclu: string[]; gelistir: string[]; ideal: string; qa?: { q: string; a: string; ideal: string }[]; saved: boolean };
 type Recent = { id: string; scenarioId: string; total: number; verdict: string; createdAt: string; mode: string };
 
 // Tarayıcı konuşma tanıma (Chrome / Edge / Safari)
@@ -23,6 +23,14 @@ const PH: Record<Phase, [string, string]> = {
   tap: ["Sıra sizde", "Konuşmak için mikrofona dokunun (ya da boşluk tuşu)."],
   done: ["Görüşme bitti", "Puan kartı aşağıda."],
 };
+
+// Memur avatarı kadın: tarayıcı sesinde kadın sesi tercih et (Web Speech API cinsiyet vermez, isimden tahmin edilir).
+const FEMALE = /female|kad[ıi]n|emel|seda|yelda|filiz|zira|aria|jenny|sonia|libby|hazel|susan|samantha|serena|kate|moira|tessa|karen|catherine|natasha|clara|emma|ava|michelle|google uk english female|google us english/i;
+const MALE = /\bmale\b|erkek|ahmet|tolga|david|guy|ryan|george|mark|daniel|thomas|james|alex|fred|oliver|arthur/i;
+function pickVoice(lang: Lang): SpeechSynthesisVoice | undefined {
+  const vs = speechSynthesis.getVoices().filter((x) => x.lang.toLowerCase().startsWith(lang));
+  return vs.find((x) => FEMALE.test(x.name)) ?? vs.find((x) => !MALE.test(x.name)) ?? vs[0];
+}
 
 export default function Simulator({ scenarios, recent, defaultMode }: { scenarios: PublicScenario[]; recent: Recent[]; defaultMode: Mode }) {
   const [, render] = useReducer((x: number) => x + 1, 0);
@@ -49,6 +57,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   const resRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    try { speechSynthesis.getVoices(); } catch {}
     fetch("/api/config").then((r) => r.json()).then((c: Cfg) => set({ cfg: c })).catch(() => set({ cfg: { llm: false, model: null, tts: false, simli: false, db: "?" } }));
     const onKey = (e: KeyboardEvent) => { if (e.code === "Space" && s.live && e.target === document.body) { e.preventDefault(); talkButton(); } };
     document.addEventListener("keydown", onKey);
@@ -129,8 +138,8 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
         speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(text);
         u.lang = lang === "en" ? "en-GB" : "tr-TR";
-        const v = speechSynthesis.getVoices().find((x) => x.lang.toLowerCase().startsWith(lang)); if (v) u.voice = v;
-        u.pitch = 0.85; u.onend = fin; u.onerror = fin;
+        const v = pickVoice(lang); if (v) u.voice = v;
+        u.onend = fin; u.onerror = fin;
         const wob = () => { const t = performance.now() - t0; levelRef.current = 0.25 + 0.5 * Math.abs(Math.sin(t / 85)) * Math.abs(Math.sin(t / 230 + 1)); raf = requestAnimationFrame(wob); };
         endSpeak.current = () => { speechSynthesis.cancel(); fin(); };
         speechSynthesis.speak(u); wob();
@@ -244,7 +253,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     const minutes = (Date.now() - s.t0) / 60000;
     try {
       const r = await fetch("/api/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scenarioId: s.sc.id, mode: s.mode, lang: s.lang, verdict, history: history(), flags: s.flags, minutes, delayHours: s.delayH, tension: s.tension }) });
-      if (r.ok) set({ result: await r.json() }); else set({ notice: "Değerlendirme alınamadı." });
+      if (r.ok) set({ result: await r.json() }); else set({ notice: (await r.json().catch(() => ({}))).error || "Değerlendirme alınamadı." });
     } finally {
       set({ evaluating: false });
       resRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -388,7 +397,18 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
                   <div><h3>Evraktaki tutarsızlıklar</h3>{r.issues.map((i) => <div key={i.title} className={"iss " + (i.found ? "y" : "n")}><b>{i.found ? "✓ Buldunuz" : "✗ Kaçırdınız"} — {i.title}</b><br /><span className="small">{i.explain}</span></div>)}</div>
                   <div><h3>Güçlü yönler</h3><ul>{r.guclu.map((x) => <li key={x}>{x}</li>)}</ul><h3 style={{ marginTop: 14 }}>Geliştirilecekler</h3><ul>{r.gelistir.map((x) => <li key={x}>{x}</li>)}</ul></div>
                 </div>
-                {r.ideal && <div className="ideal"><h3>Örnek ideal cevap</h3><p>{r.ideal}</p></div>}
+                {r.qa?.length ? (
+                  <details className="ideal qa">
+                    <summary><h3>Soru soru karşılaştırma</h3><span className="small">Memurun sorusu, sizin cevabınız ve örnek ideal cevap. Senaryoyu tekrar oynayacaksanız kapalı bırakın.</span></summary>
+                    <ol>{r.qa.map((x, i) => (
+                      <li key={i}>
+                        <p><b>Memur:</b> {x.q}</p>
+                        <p className="you"><b>Sizin cevabınız:</b> {x.a}</p>
+                        {x.ideal && <p className="best"><b>İdeal cevap:</b> {x.ideal}</p>}
+                      </li>
+                    ))}</ol>
+                  </details>
+                ) : r.ideal ? <details className="ideal qa"><summary><h3>Örnek ideal cevap</h3></summary><p>{r.ideal}</p></details> : null}
                 <p style={{ marginTop: 16 }}><button className="go" onClick={() => { window.scrollTo({ top: 0, behavior: "smooth" }); start(); }}>Aynı senaryoyu tekrar oyna</button></p>
               </>);
             })()}
@@ -477,6 +497,12 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
 .iss{border-left:4px solid var(--line);padding:4px 0 4px 12px;margin:8px 0}
 .iss.y{border-color:var(--ok)}.iss.n{border-color:var(--red)}
 .ideal{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-top:18px}.ideal p{margin:0}
+.qa summary{cursor:pointer;min-height:44px;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.qa summary h3{margin:0}
+.qa ol{margin:12px 0 0;padding-left:1.4em;display:grid;gap:14px}
+.qa li p{margin:2px 0}
+.qa .you{border-left:3px solid var(--yel);padding-left:8px}
+.qa .best{border-left:3px solid var(--ok);padding-left:8px}
 @media(max-width:600px){.scs{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:4px}.scs .sc{flex:0 0 78%;scroll-snap-align:start}.booth .stage{height:min(40vh,320px)}}
 `}</style>
     </main>

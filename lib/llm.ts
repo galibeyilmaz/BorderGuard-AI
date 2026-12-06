@@ -3,30 +3,67 @@ import { docsText, GENERIC_SCRIPT, type Lang, type Mode, type Scenario } from ".
 
 export type Turn = { who: "officer" | "user"; text: string };
 export type OfficerReply = { say: string; tension: number; delay_hours: number; verdict: "devam" | "serbest" | "muayene" | "geri_cevirme"; coach: string };
-export type Evaluation = { ikna: number; evrak: number; mevzuat: number; guclu: string[]; gelistir: string[]; ideal: string };
+export type Evaluation = { ikna: number; evrak: number; mevzuat: number; guclu: string[]; gelistir: string[]; ideal: string; ideals: string[] };
+export type QA = { q: string; a: string };
+
+// Her kullanıcı cevabını, ondan önceki memur sorusuyla eşleştirir.
+export function qaPairs(h: Turn[]): QA[] {
+  let q = "";
+  return h.flatMap((t) => (t.who === "officer" ? ((q = t.text), []) : [{ q, a: t.text }]));
+}
 
 export const llmEnabled = () => !!process.env.OPENROUTER_API_KEY;
 // Memurun anlık cevapları: hızlı ve ucuz model (konuşma bekletmesin).
-export const llmModel = () => process.env.OPENROUTER_MODEL || "anthropic/claude-haiku-4.5";
+export const llmModel = () => process.env.OPENROUTER_MODEL || "meta/muse-ember";
 // Tatbikat sonu değerlendirme: daha güçlü model (bir kez çalışır).
-export const evalModel = () => process.env.OPENROUTER_EVAL_MODEL || "anthropic/claude-sonnet-4.5";
+export const evalModel = () => process.env.OPENROUTER_EVAL_MODEL || "meta/muse-ember";
 
-async function chat(prompt: string, maxTokens = 500, model = llmModel()): Promise<string | null> {
+// Structured output şemaları (OpenRouter response_format: json_schema, strict). Sınırlar sunucuda clamp ile uygulanır.
+const OFFICER_SCHEMA = {
+  name: "officer_reply",
+  schema: {
+    type: "object", additionalProperties: false, required: ["say", "tension", "delay_hours", "verdict", "coach"],
+    properties: {
+      say: { type: "string" }, tension: { type: "integer" }, delay_hours: { type: "integer" },
+      verdict: { type: "string", enum: ["devam", "serbest", "muayene", "geri_cevirme"] }, coach: { type: "string" },
+    },
+  },
+};
+const EVAL_SCHEMA = {
+  name: "evaluation",
+  schema: {
+    type: "object", additionalProperties: false, required: ["ikna", "evrak", "mevzuat", "guclu", "gelistir", "ideals"],
+    properties: {
+      ikna: { type: "integer" }, evrak: { type: "integer" }, mevzuat: { type: "integer" },
+      guclu: { type: "array", items: { type: "string" } }, gelistir: { type: "array", items: { type: "string" } }, ideals: { type: "array", items: { type: "string" } },
+    },
+  },
+};
+
+// max_tokens gizli düşünme (reasoning) jetonlarını da kapsar; Muse Ember gibi modellerde düşük tutulursa cevap boş döner.
+async function chat(prompt: string, maxTokens: number, model: string, schema: { name: string; schema: object }, effort: "low" | "medium"): Promise<string | null> {
   const key = process.env.OPENROUTER_API_KEY;
   if (!key) return null;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 25000);
+  const timer = setTimeout(() => ctrl.abort(), 45000);
   try {
-    const r = await fetch((process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1") + "/chat/completions", {
+    const call = (withSchema: boolean) => fetch((process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1") + "/chat/completions", {
       method: "POST",
       signal: ctrl.signal,
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "X-Title": "BorderGuard AI" },
-      body: JSON.stringify({ model, messages: [{ role: "user", content: prompt }], temperature: 0.6, max_tokens: maxTokens }),
+      body: JSON.stringify({
+        model, messages: [{ role: "user", content: prompt }], temperature: 0.6, max_tokens: maxTokens, reasoning: { effort },
+        ...(withSchema && schema ? { response_format: { type: "json_schema", json_schema: { ...schema, strict: true } } } : {}),
+      }),
     });
+    let r = await call(true);
+    // Model structured output desteklemiyorsa şemasız tekrar dene; JSON yine istemden ve parseJSON ile alınır.
+    if (!r.ok && schema && r.status === 400) { console.error("OpenRouter şema reddedildi", (await r.text()).slice(0, 200)); r = await call(false); }
     if (!r.ok) { console.error("OpenRouter", r.status, (await r.text()).slice(0, 300)); return null; }
     const j = await r.json();
     const c = j?.choices?.[0]?.message?.content;
-    return typeof c === "string" ? c : null;
+    if (typeof c !== "string" || !c.trim()) { console.error("OpenRouter boş cevap", model, j?.choices?.[0]?.finish_reason); return null; }
+    return c;
   } catch (e) {
     console.error("OpenRouter hata", e);
     return null;
@@ -51,7 +88,7 @@ const MODE_BRIEF: Record<Mode, (s: Scenario) => string> = {
 };
 
 export async function officerTurn(s: Scenario, mode: Mode, lang: Lang, history: Turn[], tension: number): Promise<OfficerReply> {
-  const prompt = `Sen ${s.officer} rolündesin: şüpheci, katı ama profesyonel. Bu bir eğitim simülasyonu. Kullanıcı seninle SESLİ konuşuyor; söyledikleri konuşmadan yazıya çevrildi, küçük yazım hatalarını önemseme.
+  const prompt = `Sen ${s.officer} rolündesin: şüpheci, katı ama profesyonel. Bu bir eğitim simülasyonu. Kullanıcı seninle SESLİ konuşuyor; söyledikleri konuşmadan yazıya çevrildi. Konuşma tanıma tek dilde çalışır: kullanıcının cevabındaki Türkçe gümrük terimleri İngilizce modda, İngilizce terimler ve kısaltmalar (CMR, TIR, A.TR, GTİP, packing list) Türkçe modda anlamsız ya da başka dilde görünen kelimelere dönüşebilir. Bu kelimeleri sesçe benzerliğe ve belgelerdeki terimlere bakarak yorumla (ör. "cheeky list" = çeki listesi, "mush of ear" = müşavir); yazım ve tanıma hatalarını asla kullanıcının aleyhine sayma.
 ${MODE_BRIEF[mode](s)}
 Güzergâh: ${s.route}
 Belgeler:
@@ -69,7 +106,7 @@ Konuşma:
 ${transcript(history)}
 
 Yalnızca şu JSON'u döndür: {"say":"memurun bir sonraki sözü","tension":0-100,"delay_hours":0-24,"verdict":"devam"|"serbest"|"muayene"|"geri_cevirme","coach":"kullanıcıya Türkçe tek cümlelik koçluk notu"}`;
-  const j = parseJSON<Partial<OfficerReply>>(await chat(prompt, 400));
+  const j = parseJSON<Partial<OfficerReply>>(await chat(prompt, 2500, llmModel(), OFFICER_SCHEMA, "low"));
   if (j && typeof j.say === "string" && j.say.trim()) {
     const v = ["devam", "serbest", "muayene", "geri_cevirme"].includes(String(j.verdict)) ? (j.verdict as OfficerReply["verdict"]) : "devam";
     return { say: j.say.trim().slice(0, 600), tension: clamp(j.tension, 0, 100, tension), delay_hours: clamp(j.delay_hours, 0, 48, 2), verdict: v, coach: String(j.coach ?? "").slice(0, 300) };
@@ -95,20 +132,25 @@ function scriptedTurn(s: Scenario, lang: Lang, history: Turn[], tension: number)
 }
 
 export async function evaluate(s: Scenario, mode: Mode, history: Turn[], flags: string[], verdict: string, tension: number): Promise<Evaluation> {
+  const pairs = qaPairs(history);
   const prompt = `Bir gümrük kriz simülasyonunu değerlendiren deneyimli bir gümrük müşaviri ve eğitmensin. Senaryo: ${s.officer}, ${s.route}. Kullanıcı tipi: ${mode === "driver" ? "TIR şoförü (davranış ve prosedür odaklı değerlendir)" : "lojistik operasyon uzmanı (mevzuat derinliğiyle değerlendir)"}.
 Belgeler:
 ${docsText(s)}
 Doğru çözüm: ${s.truth}
 Kullanıcının belgede tutarsız diye işaretlediği alanlar: ${flags.join(", ") || "yok"}
+Konuşma tanıma tek dilde çalışır: kullanıcının cevabındaki Türkçe gümrük terimleri İngilizce modda, İngilizce terimler ve kısaltmalar (CMR, TIR, A.TR, GTİP, packing list) Türkçe modda anlamsız ya da başka dilde görünen kelimelere dönüşebilir. Bu kelimeleri sesçe benzerliğe ve belgelerdeki terimlere bakarak yorumla (ör. "cheeky list" = çeki listesi, "mush of ear" = müşavir); yazım ve tanıma hatalarını asla kullanıcının aleyhine sayma.
 Konuşma (kullanıcı sesli konuştu, yazıya çevrildi):
 ${transcript(history)}
 Sonuç: ${verdict}
 Kullanıcıyı TIR Sözleşmesi ve gümrük prosedürü açısından adil değerlendir. Yalnızca JSON döndür, metinler Türkçe:
-{"ikna":0-100,"evrak":0-100,"mevzuat":0-100,"guclu":["en fazla 3 madde"],"gelistir":["en fazla 3 madde"],"ideal":"memurun ilk sorusuna 3-4 cümlelik örnek ideal yanıt"}`;
-  const j = history.some((t) => t.who === "user") ? parseJSON<Partial<Evaluation>>(await chat(prompt, 700, evalModel())) : null;
+{"ikna":0-100,"evrak":0-100,"mevzuat":0-100,"guclu":["en fazla 3 madde"],"gelistir":["en fazla 3 madde"],"ideals":["her soru-cevap çifti için sırayla, o soruya 2-3 cümlelik örnek ideal yanıt"]}
+Soru-cevap çiftleri (ideals dizisi tam olarak ${pairs.length} eleman ve bu sırada olmalı; yanıtın dili memurun sorusunun dili olsun):
+${pairs.map((p, i) => `${i + 1}. MEMUR: ${p.q}\n   KULLANICI: ${p.a}`).join("\n")}`;
+  const j = history.some((t) => t.who === "user") ? parseJSON<Partial<Evaluation>>(await chat(prompt, 8000, evalModel(), EVAL_SCHEMA, "medium")) : null;
   if (j) {
     const arr = (a: unknown) => (Array.isArray(a) ? a.map(String).slice(0, 3) : []);
-    return { ikna: clamp(j.ikna), evrak: clamp(j.evrak), mevzuat: clamp(j.mevzuat), guclu: arr(j.guclu), gelistir: arr(j.gelistir), ideal: String(j.ideal ?? "") };
+    const ideals = Array.isArray(j.ideals) ? j.ideals.map(String).slice(0, pairs.length) : [];
+    return { ikna: clamp(j.ikna), evrak: clamp(j.evrak), mevzuat: clamp(j.mevzuat), guclu: arr(j.guclu), gelistir: arr(j.gelistir), ideal: ideals[0] ?? "", ideals };
   }
   return {
     ikna: Math.round(100 - tension),
@@ -117,5 +159,7 @@ Kullanıcıyı TIR Sözleşmesi ve gümrük prosedürü açısından adil değer
     guclu: history.some((t) => t.who === "user") ? ["Simülasyonu tamamladınız."] : [],
     gelistir: ["Her iddiayı bir belgeyle (çeki listesi, kantar fişi, teknik doküman) destekleyin.", "Mühür ve karne üzerinde kendi başınıza işlem yapmayı asla önermeyin."],
     ideal: s.issues[0].explain,
+    // shortcut: anahtarsız modda soruya özel ideal cevap yok, sıradaki tutarsızlığın açıklaması gösteriliyor; LLM açıkken gerçek cevaplar gelir.
+    ideals: pairs.map((_, i) => s.issues[i]?.explain ?? ""),
   };
 }
