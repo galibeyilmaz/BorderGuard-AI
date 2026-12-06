@@ -35,7 +35,7 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
   let endSpeak: (() => void) | null = null;
 
   function ensureAudio() {
-    if (!ctx) ctx = mkAudio();
+    if (!ctx || ctx.state === "closed") ctx = mkAudio();
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
     return ctx;
   }
@@ -147,7 +147,7 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
   function dispose() {
     stopSpeaking();
     simli?.stop().catch(() => {}); simli = null;
-    ctx?.close().catch(() => {});
+    ctx?.close().catch(() => {}); ctx = null;
   }
 
   return { ensureAudio, connectSimli, scheduleDisconnect, speak, stopSpeaking, dispose, hasSimli: () => !!simli };
