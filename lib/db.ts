@@ -3,6 +3,7 @@ import postgres from "postgres";
 import bcrypt from "bcryptjs";
 import { randomUUID } from "crypto";
 import type { Scenario } from "./scenarios";
+import { checkDocuments, DEMO_BUNDLES, type CheckFinding, type ExtractedDoc } from "./doc-check";
 import { buildDemoSeed, DEMO } from "./demo-seed.mjs";
 
 export { DEMO };
@@ -25,6 +26,14 @@ export type SimRun = {
   tension: number; delayHours: number; verdict: string; turns: number;
   history: SimTurn[]; startedAt: string; finishedAt: string | null;
 };
+export type DocCheckRow = {
+  id: string; companyId: string; userId: string;
+  status: "ok" | "warn" | "fail";
+  docCount: number; errorCount: number; warnCount: number;
+  docs: ExtractedDoc[]; findings: CheckFinding[]; summary: string;
+  createdAt: string;
+};
+export type NewDocCheck = Omit<DocCheckRow, "id" | "createdAt">;
 
 export interface Repo {
   kind: "postgres" | "memory";
@@ -45,6 +54,8 @@ export interface Repo {
   getSimRun(id: string, userId: string): Promise<SimRun | null>;
   updateSimRun(id: string, userId: string, patch: { tension: number; delayHours: number; verdict: string; turns: number; history: SimTurn[] }): Promise<boolean>;
   finishSimRun(id: string, userId: string): Promise<SimRun | null>;
+  insertDocCheck(c: NewDocCheck): Promise<DocCheckRow>;
+  listDocChecks(companyId: string, opts?: { userId?: string; limit?: number }): Promise<DocCheckRow[]>;
 }
 
 export class DuplicateEmailError extends Error {
@@ -75,6 +86,15 @@ export function createPgRepo(sql: postgres.Sql): Repo {
     history: Array.isArray(r.history) ? (r.history as SimTurn[]) : [],
     startedAt: new Date(r.started_at as string).toISOString(),
     finishedAt: r.finished_at ? new Date(r.finished_at as string).toISOString() : null,
+  });
+  const checkRow = (r: Record<string, unknown>): DocCheckRow => ({
+    id: String(r.id), companyId: String(r.company_id), userId: String(r.user_id),
+    status: r.status === "ok" || r.status === "warn" ? r.status : "fail",
+    docCount: Number(r.doc_count), errorCount: Number(r.error_count), warnCount: Number(r.warn_count),
+    docs: Array.isArray(r.docs) ? (r.docs as ExtractedDoc[]) : [],
+    findings: Array.isArray(r.findings) ? (r.findings as CheckFinding[]) : [],
+    summary: String(r.summary ?? ""),
+    createdAt: new Date(r.created_at as string).toISOString(),
   });
   return {
     kind: "postgres",
@@ -154,6 +174,20 @@ export function createPgRepo(sql: postgres.Sql): Repo {
       const r = await sql`update sim_runs set finished_at = now() where id = ${id} and user_id = ${userId} and finished_at is null returning *`;
       return r[0] ? runRow(r[0]) : null;
     },
+    async insertDocCheck(c) {
+      const [row] = await sql`insert into doc_checks (company_id, user_id, status, doc_count, error_count, warn_count, docs, findings, summary)
+        values (${c.companyId}, ${c.userId}, ${c.status}, ${c.docCount}, ${c.errorCount}, ${c.warnCount}, ${sql.json(c.docs as never)}, ${sql.json(c.findings as never)}, ${c.summary}) returning *`;
+      return checkRow(row);
+    },
+    async listDocChecks(companyId, opts) {
+      const uid = opts?.userId;
+      if (uid && !isUuid(uid)) return [];
+      const lim = Math.max(1, Math.min(200, opts?.limit ?? 50));
+      const r = uid
+        ? await sql`select * from doc_checks where company_id = ${companyId} and user_id = ${uid} order by created_at desc limit ${lim}`
+        : await sql`select * from doc_checks where company_id = ${companyId} order by created_at desc limit ${lim}`;
+      return r.map(checkRow);
+    },
   };
 }
 
@@ -164,7 +198,7 @@ function pgRepo(url: string): Repo {
 }
 
 /* ------------------------- Bellek (demo modu) ------------------------- */
-type Mem = { companies: { id: string; name: string }[]; users: UserRow[]; sessions: SessionRow[]; scenarios: (Scenario & { companyId: string })[]; runs: SimRun[] };
+type Mem = { companies: { id: string; name: string }[]; users: UserRow[]; sessions: SessionRow[]; scenarios: (Scenario & { companyId: string })[]; runs: SimRun[]; docChecks: DocCheckRow[] };
 
 function seedMemory(): Mem {
   const hash = bcrypt.hashSync(DEMO.password, 10);
@@ -179,7 +213,27 @@ function seedMemory(): Mem {
   const sessions: SessionRow[] = seed.sessions.map(({ email, ...s }) => ({
     ...s, id: randomUUID(), companyId, userId: byEmail.get(email)!, transcript: [],
   }));
-  return { companies: [{ id: companyId, name: seed.companyName }], users, sessions, scenarios: [], runs: [] };
+  const seedChecks: [string, number, number][] = [
+    [DEMO.driverEmail, 0, 1],
+    ["hasan@demo.borderguard", 1, 3],
+    ["zeynep@demo.borderguard", 2, 5],
+  ];
+  const docChecks: DocCheckRow[] = seedChecks.flatMap(([email, bIdx, daysAgo]) => {
+    const uid = byEmail.get(email);
+    const bundle = DEMO_BUNDLES[bIdx];
+    if (!uid || !bundle) return [];
+    const rep = checkDocuments(bundle.docs, { now });
+    return [{
+      id: randomUUID(), companyId, userId: uid,
+      status: rep.status, docCount: bundle.docs.length, errorCount: rep.errorCount, warnCount: rep.warnCount,
+      docs: bundle.docs, findings: rep.findings,
+      summary: rep.errorCount === 0 && rep.warnCount === 0
+        ? `${bundle.docs.length} belge tam uyumlu; sefer öncesi evrak kontrolünden geçti.`
+        : `${bundle.docs.length} belgede ${rep.errorCount} kritik çelişki ve ${rep.warnCount} uyarı tespit edildi.`,
+      createdAt: new Date(now - daysAgo * 864e5).toISOString(),
+    }];
+  });
+  return { companies: [{ id: companyId, name: seed.companyName }], users, sessions, scenarios: [], runs: [], docChecks };
 }
 
 function memRepo(): Repo {
@@ -256,6 +310,18 @@ function memRepo(): Repo {
       if (!r) return null;
       r.finishedAt = new Date().toISOString();
       return { ...r, history: [...r.history] };
+    },
+    async insertDocCheck(c) {
+      const row: DocCheckRow = { ...c, id: randomUUID(), createdAt: new Date().toISOString() };
+      m.docChecks.push(row);
+      return row;
+    },
+    async listDocChecks(companyId, opts) {
+      const lim = Math.max(1, Math.min(200, opts?.limit ?? 50));
+      return m.docChecks
+        .filter((x) => x.companyId === companyId && (!opts?.userId || x.userId === opts.userId))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, lim);
     },
   };
 }

@@ -11,6 +11,7 @@ export default function Nav({ name, role, company }: { name: string; role: "mana
       <b>BorderGuard <span>AI</span></b>
       <nav aria-label="Ana menü">
         <Link href="/sim" aria-current={path.startsWith("/sim") ? "page" : undefined}>Tatbikat</Link>
+        <Link href="/evrak-kontrol" aria-current={path.startsWith("/evrak-kontrol") ? "page" : undefined}>Evrak kontrol</Link>
         {role === "manager" && <Link href="/panel" aria-current={path === "/panel" || path.startsWith("/panel/driver") ? "page" : undefined}>Filo paneli</Link>}
         {role === "manager" && <Link href="/panel/senaryolar" aria-current={path.startsWith("/panel/senaryolar") ? "page" : undefined}>Senaryolar</Link>}
         <span className="who">{name} · {company}</span>
