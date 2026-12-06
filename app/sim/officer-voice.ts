@@ -21,13 +21,15 @@ export type OfficerVoiceDeps = {
   onNotice: (msg: string) => void;
   raf?: typeof requestAnimationFrame;
   caf?: typeof cancelAnimationFrame;
+  speechStartGraceMs?: number;
 };
 
 export function createOfficerVoice(deps: OfficerVoiceDeps) {
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const fetchImpl: typeof fetch = deps.fetchImpl ?? ((u, i) => fetch(u, i));
   const raf = deps.raf ?? ((cb: FrameRequestCallback) => requestAnimationFrame(cb));
   const caf = deps.caf ?? ((id: number) => cancelAnimationFrame(id));
   const mkAudio = deps.createAudioContext ?? (() => new AudioContext());
+  const speechStartGraceMs = deps.speechStartGraceMs ?? 1200;
 
   let ctx: AudioContext | null = null;
   let simli: SimliLike | null = null;
@@ -168,11 +170,13 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
     await new Promise<void>((res) => {
       let done = false;
       let rafId = 0;
+      let startT: ReturnType<typeof setTimeout> | null = null;
       let fbT: ReturnType<typeof setTimeout> | null = null;
       const t0 = performance.now();
       const fin = () => {
         if (done) return;
         done = true;
+        if (startT) clearTimeout(startT);
         if (fbT) clearTimeout(fbT);
         caf(rafId); deps.setLevel(0); endSpeak = null; res();
       };
@@ -189,6 +193,8 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
         };
         endSpeak = () => { speechSynthesis.cancel(); fin(); };
         speechSynthesis.speak(u); wob();
+        // Linux gibi tarayıcı sesi olmayan ortamlarda konuşma hiç başlamazsa 25 sn bekleme.
+        startT = setTimeout(() => { if (!done && !speechSynthesis.speaking && !speechSynthesis.pending) fin(); }, speechStartGraceMs);
         fbT = setTimeout(() => { if (endSpeak && !speechSynthesis.speaking) fin(); }, text.length * 110 + 4000);
       } catch { fbT = setTimeout(fin, text.length * 60); }
     });

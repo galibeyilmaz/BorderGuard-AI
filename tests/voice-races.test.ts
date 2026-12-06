@@ -110,4 +110,39 @@ describe("#4 ses/video zamanlayıcı ve yarım kalan istek yarış durumları", 
     assert.equal(voice.hasSimli(), false);
     assert.equal(liveEvents.includes(true), false);
   });
+
+  it("tarayıcı speechSynthesis hiç konuşmaya başlamazsa (ör. Linux ses yok) 25 sn beklemeden hızlıca biter", async () => {
+    const prevSS = (globalThis as Record<string, unknown>).speechSynthesis;
+    const prevUtt = (globalThis as Record<string, unknown>).SpeechSynthesisUtterance;
+    (globalThis as Record<string, unknown>).speechSynthesis = {
+      speaking: false,
+      pending: false,
+      cancel() {},
+      speak() {},
+      getVoices() { return []; },
+    };
+    (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = class {
+      text: string;
+      lang = "";
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(t: string) { this.text = t; }
+    };
+    try {
+      const voice = createOfficerVoice({
+        setLevel: () => {},
+        onVideoLive: () => {},
+        onNotice: () => {},
+        raf: () => 1,
+        caf: () => {},
+        speechStartGraceMs: 40,
+      });
+      const t0 = Date.now();
+      await voice.speak("Çok uzun bir açılış cümlesi ki normalde yirmi saniyeden uzun sürerdi.", "tr", false);
+      assert.ok(Date.now() - t0 < 300, "sessiz speechSynthesis 300ms altında çözülmeli");
+    } finally {
+      (globalThis as Record<string, unknown>).speechSynthesis = prevSS;
+      (globalThis as Record<string, unknown>).SpeechSynthesisUtterance = prevUtt;
+    }
+  });
 });

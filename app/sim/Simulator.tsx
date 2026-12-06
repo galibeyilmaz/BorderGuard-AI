@@ -41,6 +41,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const clock = useRef<ReturnType<typeof setInterval> | null>(null);
   const resRef = useRef<HTMLElement | null>(null);
+  const kbInputRef = useRef<HTMLInputElement | null>(null);
 
   const voice = useRef(createOfficerVoice({
     createSimli: async (token) => {
@@ -175,6 +176,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     if (action === "disabled") return;
     if (action === "need_answer") {
       set({ kb: true, notice: "Bitirip puanlamak için önce memura en az bir cevap verin (mikrofonla veya aşağıdan yazarak)." });
+      requestAnimationFrame(() => { kbInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); kbInputRef.current?.focus(); });
       return;
     }
     voice.stopSpeaking();
@@ -229,6 +231,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
             <button className="go" onClick={start} disabled={!cfg || s.phase === "connecting" || s.phase === "thinking"}>{s.t0 ? "Yeniden başlat" : "Simülasyonu başlat"}</button>
             <button className="ghost" onClick={endByUser} disabled={finishDrillAction(s) === "disabled"} title={finishDrillAction(s) === "need_answer" ? "Önce memura en az bir cevap verin" : undefined}>Bitir ve puanla</button>
           </div>
+          {s.notice && <p className="note" role="alert" style={{ marginTop: 10 }}>{s.notice}</p>}
           <p className="small eng">{engine}</p>
         </div>
       </section>
@@ -275,7 +278,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
             </div>
             {s.kb && s.live && (
               <form className="kb" onSubmit={(e) => { e.preventDefault(); const f = e.currentTarget.elements.namedItem("t") as HTMLInputElement; const x = f.value.trim(); if (x) { f.value = ""; send(x); } }}>
-                <input name="t" placeholder="Cevabınızı yazın" autoComplete="off" /><button className="go">Gönder</button>
+                <input ref={kbInputRef} name="t" placeholder="Cevabınızı yazın" autoComplete="off" /><button className="go">Gönder</button>
               </form>
             )}
             {s.notice && <p className="note" role="status">{s.notice}</p>}
