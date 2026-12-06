@@ -5,7 +5,7 @@ import Avatar, { type Phase } from "../components/Avatar";
 import type { PublicScenario, Lang, Mode } from "@/lib/scenarios";
 import { createOfficerVoice } from "./officer-voice";
 import { createSpeechInput, shouldHandleSpaceShortcut } from "./speech-input";
-import { canFinishDrill, scenarioName } from "./sim-helpers";
+import { finishDrillAction, scenarioName, shouldEnableKeyboardFallback } from "./sim-helpers";
 
 type Cfg = { llm: boolean; model: string | null; tts: boolean; simli: boolean; db: string };
 type LogItem = { who: "officer" | "user" | "coach" | "system"; text: string };
@@ -58,7 +58,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     onFinal: (text) => send(text),
     onEmpty: () => set({ phase: "tap", cap: { officer: s.cap.officer, user: "" } }),
     onError: (err) => {
-      if (err === "not-allowed" || err === "service-not-allowed") set({ kb: true, notice: "Mikrofon izni verilmedi. Cevapları yazarak verebilirsiniz." });
+      if (shouldEnableKeyboardFallback(err)) set({ kb: true, notice: "Mikrofon veya konuşma tanıma kullanılamadı. Cevapları aşağıdan yazarak verebilirsiniz." });
       if (s.phase === "listening" && err !== "no-speech" && err !== "aborted") set({ phase: "tap" });
     },
     onUnsupported: () => set({ kb: true, phase: "tap" }),
@@ -129,7 +129,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     if (!s.live || s.phase === "thinking" || !s.runId) return;
     const gen = s.runGen;
     voice.stopSpeaking();
-    s.log.push({ who: "user", text }); s.turns++;
+    s.log.push({ who: "user", text });
     set({ phase: "thinking", cap: { officer: "", user: text } });
     let r: { say: string; tension: number; delay_hours: number; verdict: string; coach: string } | null = null;
     try {
@@ -139,6 +139,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     } catch { if (s.runGen === gen) set({ notice: "Bağlantı sorunu. Tekrar deneyin." }); }
     if (s.runGen !== gen || !s.live) return;
     if (!r) { set({ phase: "tap" }); return; }
+    s.turns++;
     s.tension = r.tension; s.delayH += r.delay_hours;
     if (r.coach) s.log.push({ who: "coach", text: r.coach });
     const end = r.verdict !== "devam" || s.turns >= 8;
@@ -158,6 +159,8 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
       const r = await fetch("/api/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runId: s.runId, flags: s.flags }) });
       if (s.runGen !== gen) return;
       if (r.ok) { set({ result: await r.json() }); router.refresh(); } else set({ notice: (await r.json().catch(() => ({}))).error || "Değerlendirme alınamadı." });
+    } catch {
+      if (s.runGen === gen) set({ notice: "Bağlantı sorunu. Değerlendirme alınamadı." });
     } finally {
       if (s.runGen === gen) {
         set({ evaluating: false });
@@ -168,7 +171,12 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   }
 
   function endByUser() {
-    if (!canFinishDrill(s)) return;
+    const action = finishDrillAction(s);
+    if (action === "disabled") return;
+    if (action === "need_answer") {
+      set({ kb: true, notice: "Bitirip puanlamak için önce memura en az bir cevap verin (mikrofonla veya aşağıdan yazarak)." });
+      return;
+    }
     voice.stopSpeaking();
     s.log.push({ who: "system", text: "Kullanıcı simülasyonu bitirdi." });
     finish("bitirildi");
@@ -219,7 +227,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
               <button aria-pressed={s.lang === "en"} disabled={s.live} onClick={() => set({ lang: "en" })}>English</button>
             </div>
             <button className="go" onClick={start} disabled={!cfg || s.phase === "connecting" || s.phase === "thinking"}>{s.t0 ? "Yeniden başlat" : "Simülasyonu başlat"}</button>
-            <button className="ghost" onClick={endByUser} disabled={!canFinishDrill(s)}>Bitir ve puanla</button>
+            <button className="ghost" onClick={endByUser} disabled={finishDrillAction(s) === "disabled"} title={finishDrillAction(s) === "need_answer" ? "Önce memura en az bir cevap verin" : undefined}>Bitir ve puanla</button>
           </div>
           <p className="small eng">{engine}</p>
         </div>
@@ -267,11 +275,14 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
             </div>
             {s.kb && s.live && (
               <form className="kb" onSubmit={(e) => { e.preventDefault(); const f = e.currentTarget.elements.namedItem("t") as HTMLInputElement; const x = f.value.trim(); if (x) { f.value = ""; send(x); } }}>
-                <input name="t" placeholder="Mikrofon yok — cevabı yazın" autoComplete="off" /><button className="go">Gönder</button>
+                <input name="t" placeholder="Cevabınızı yazın" autoComplete="off" /><button className="go">Gönder</button>
               </form>
             )}
             {s.notice && <p className="note" role="status">{s.notice}</p>}
-            <label className="small capt"><input type="checkbox" checked={s.capOn} onChange={(e) => set({ capOn: e.target.checked })} /> Altyazı</label>
+            <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+              <label className="small capt"><input type="checkbox" checked={s.capOn} onChange={(e) => set({ capOn: e.target.checked })} /> Altyazı</label>
+              {s.live && <label className="small capt"><input type="checkbox" checked={s.kb} onChange={(e) => set({ kb: e.target.checked })} /> Yazarak cevapla</label>}
+            </div>
             <details className="dk"><summary>Konuşma dökümü ve koç notları</summary>
               <div className="log">
                 {s.log.length ? s.log.map((l, i) => <div key={i} className={"l-" + l.who}>{l.who === "officer" ? "Memur: " : l.who === "user" ? "Siz: " : l.who === "coach" ? "Koç: " : ""}{l.text}</div>) : <div className="l-system">Henüz konuşma yok.</div>}
