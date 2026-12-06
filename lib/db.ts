@@ -16,6 +16,7 @@ export type SessionRow = {
   total: number; ikna: number; evrak: number; mevzuat: number; sure: number;
   minutes: number; turns: number; delayHours: number; feedback: Feedback; transcript: Turn[]; createdAt: string;
 };
+export type SessionSummary = Omit<SessionRow, "feedback" | "transcript">;
 export type NewSession = Omit<SessionRow, "id" | "createdAt">;
 
 export interface Repo {
@@ -28,6 +29,8 @@ export interface Repo {
   getCompanyName(companyId: string): Promise<string>;
   insertSession(s: NewSession): Promise<SessionRow>;
   listSessions(companyId: string, userId?: string): Promise<SessionRow[]>;
+  listSessionSummaries(companyId: string, opts?: { userId?: string; limit?: number }): Promise<SessionSummary[]>;
+  countSessionsByScenario(companyId: string): Promise<Record<string, number>>;
   listScenarios(companyId: string): Promise<Scenario[]>;
   saveScenario(companyId: string, sc: Scenario): Promise<void>;
   deleteScenario(companyId: string, id: string): Promise<boolean>;
@@ -47,12 +50,13 @@ export const isUuid = (id: string) => UUID_RE.test(id);
 
 export function createPgRepo(sql: postgres.Sql): Repo {
   const u = (r: Record<string, unknown>): UserRow => ({ id: String(r.id), companyId: String(r.company_id), name: String(r.name), email: String(r.email), role: r.role as Role, passwordHash: String(r.password_hash), createdAt: new Date(r.created_at as string).toISOString() });
-  const s = (r: Record<string, unknown>): SessionRow => ({
+  const sum = (r: Record<string, unknown>): SessionSummary => ({
     id: String(r.id), companyId: String(r.company_id), userId: String(r.user_id), scenarioId: String(r.scenario_id), mode: String(r.mode), lang: String(r.lang), verdict: String(r.verdict),
     total: Number(r.total), ikna: Number(r.ikna), evrak: Number(r.evrak), mevzuat: Number(r.mevzuat), sure: Number(r.sure),
     minutes: Number(r.minutes), turns: Number(r.turns), delayHours: Number(r.delay_hours),
-    feedback: r.feedback as Feedback, transcript: r.transcript as Turn[], createdAt: new Date(r.created_at as string).toISOString(),
+    createdAt: new Date(r.created_at as string).toISOString(),
   });
+  const s = (r: Record<string, unknown>): SessionRow => ({ ...sum(r), feedback: r.feedback as Feedback, transcript: r.transcript as Turn[] });
   return {
     kind: "postgres",
     async getUserByEmail(email) { const r = await sql`select * from users where lower(email) = lower(${email}) limit 1`; return r[0] ? u(r[0]) : null; },
@@ -76,10 +80,30 @@ export function createPgRepo(sql: postgres.Sql): Repo {
       return s(row);
     },
     async listSessions(companyId, userId) {
+      if (userId && !isUuid(userId)) return [];
       const r = userId
-        ? await sql`select * from sessions where company_id = ${companyId} and user_id = ${userId} order by created_at desc limit 1000`
-        : await sql`select * from sessions where company_id = ${companyId} order by created_at desc limit 1000`;
+        ? await sql`select * from sessions where company_id = ${companyId} and user_id = ${userId} order by created_at desc limit 500`
+        : await sql`select * from sessions where company_id = ${companyId} order by created_at desc limit 500`;
       return r.map(s);
+    },
+    async listSessionSummaries(companyId, opts) {
+      const uid = opts?.userId;
+      if (uid && !isUuid(uid)) return [];
+      const lim = opts?.limit;
+      const r = uid
+        ? (lim != null
+          ? await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at from sessions where company_id = ${companyId} and user_id = ${uid} order by created_at desc limit ${lim}`
+          : await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at from sessions where company_id = ${companyId} and user_id = ${uid} order by created_at desc`)
+        : (lim != null
+          ? await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at from sessions where company_id = ${companyId} order by created_at desc limit ${lim}`
+          : await sql`select id, company_id, user_id, scenario_id, mode, lang, verdict, total, ikna, evrak, mevzuat, sure, minutes, turns, delay_hours, created_at from sessions where company_id = ${companyId} order by created_at desc`);
+      return r.map(sum);
+    },
+    async countSessionsByScenario(companyId) {
+      const r = await sql`select scenario_id, count(*)::int as n from sessions where company_id = ${companyId} group by scenario_id`;
+      const out: Record<string, number> = {};
+      for (const row of r) out[String(row.scenario_id)] = Number(row.n);
+      return out;
     },
     async listScenarios(companyId) {
       const r = await sql`select data, updated_at from company_scenarios where company_id = ${companyId} order by updated_at desc`;
@@ -143,6 +167,20 @@ function memRepo(): Repo {
     async insertSession(n) { const row: SessionRow = { ...n, id: randomUUID(), createdAt: new Date().toISOString() }; m.sessions.push(row); return row; },
     async listSessions(companyId, userId) {
       return m.sessions.filter((x) => x.companyId === companyId && (!userId || x.userId === userId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    },
+    async listSessionSummaries(companyId, opts) {
+      const rows = m.sessions
+        .filter((x) => x.companyId === companyId && (!opts?.userId || x.userId === opts.userId))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map(({ feedback: _f, transcript: _t, ...rest }) => rest);
+      return opts?.limit != null ? rows.slice(0, opts.limit) : rows;
+    },
+    async countSessionsByScenario(companyId) {
+      const out: Record<string, number> = {};
+      for (const x of m.sessions) {
+        if (x.companyId === companyId) out[x.scenarioId] = (out[x.scenarioId] ?? 0) + 1;
+      }
+      return out;
     },
     async listScenarios(companyId) {
       return m.scenarios.filter((x) => x.companyId === companyId).map(({ companyId: _c, ...sc }) => ({ ...sc, builtin: false })).sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));

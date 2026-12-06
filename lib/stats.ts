@@ -1,4 +1,4 @@
-import type { SessionRow, UserRow } from "./db";
+import type { SessionSummary, UserRow } from "./db";
 import type { Scenario } from "./scenarios";
 
 export const DIMS = [["ikna", "İkna"], ["evrak", "Evrak tespiti"], ["mevzuat", "Mevzuat ve prosedür"], ["sure", "Kriz süresi"]] as const;
@@ -7,14 +7,14 @@ type Dim = (typeof DIMS)[number][0];
 const avg = (a: number[]) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null);
 const DAY = 864e5;
 
-export function weakest(ss: SessionRow[]): string | null {
+export function weakest(ss: SessionSummary[]): string | null {
   if (!ss.length) return null;
   let best: [string, number] | null = null;
   for (const [k, label] of DIMS) { const v = avg(ss.map((s) => s[k as Dim]))!; if (!best || v < best[1]) best = [label, v]; }
   return best![0];
 }
 
-export function companyStats(users: UserRow[], sessions: SessionRow[], scenarios: Scenario[], now = Date.now()) {
+export function companyStats(users: UserRow[], sessions: SessionSummary[], scenarios: Scenario[], now = Date.now()) {
   const drivers = users.filter((u) => u.role === "driver");
   const driverIds = new Set(drivers.map((d) => d.id));
   const ds = sessions.filter((s) => driverIds.has(s.userId));

@@ -22,7 +22,7 @@ export default async function Panel() {
   if (!u) redirect("/");
   if (u.role !== "manager") redirect("/sim");
   const r = repo();
-  const [company, users, sessions, scs] = await Promise.all([r.getCompanyName(u.companyId), r.listUsers(u.companyId), r.listSessions(u.companyId), scenariosFor(u.companyId)]);
+  const [company, users, sessions, scs] = await Promise.all([r.getCompanyName(u.companyId), r.listUsers(u.companyId), r.listSessionSummaries(u.companyId), scenariosFor(u.companyId)]);
   const st = companyStats(users, sessions, scs);
   const names = new Map(users.map((x) => [x.id, x.name]));
   const weakDim = [...st.dims].filter((d) => d.avg != null).sort((a, b) => a.avg! - b.avg!)[0];
