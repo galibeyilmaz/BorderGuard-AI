@@ -6,6 +6,14 @@ export type OfficerReply = { say: string; tension: number; delay_hours: number; 
 export type Evaluation = { ikna: number; evrak: number; mevzuat: number; guclu: string[]; gelistir: string[]; ideal: string; ideals: string[] };
 export type QA = { q: string; a: string };
 
+export function cleanHistory(raw: unknown, max: number): Turn[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((t): t is Record<string, unknown> => !!t && typeof t === "object")
+    .slice(-max)
+    .map((t) => ({ who: t.who === "officer" ? "officer" : "user", text: String(t.text ?? "").slice(0, 1200) }));
+}
+
 // Her kullanıcı cevabını, ondan önceki memur sorusuyla eşleştirir.
 export function qaPairs(h: Turn[]): QA[] {
   let q = "";

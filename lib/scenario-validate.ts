@@ -1,5 +1,6 @@
 import type { Doc, Issue, Scenario } from "./scenarios";
 
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const t = (v: unknown, max: number) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
 const lines = (v: unknown, max = 8) => (Array.isArray(v) ? v : typeof v === "string" ? v.split("\n") : []).map((x) => t(x, 300)).filter(Boolean).slice(0, max);
 
@@ -11,7 +12,7 @@ export function normalizeScenario(input: Record<string, unknown>, id: string): {
   const openTr = t(openIn.tr, 600), openEn = t(openIn.en, 600);
   if (!openTr) return { ok: false, error: "Memurun açılış sorusu (Türkçe) gerekli." };
 
-  const docsIn = Array.isArray(input.docs) ? input.docs.slice(0, 8) : [];
+  const docsIn = Array.isArray(input.docs) ? input.docs.filter(isObj).slice(0, 8) : [];
   const docs: Doc[] = [];
   docsIn.forEach((d: Record<string, unknown>, i: number) => {
     const title = t(d.t, 60); if (!title) return;
@@ -29,7 +30,7 @@ export function normalizeScenario(input: Record<string, unknown>, id: string): {
   if (!docs.length) return { ok: false, error: "En az bir belge ve içinde en az bir dolu alan gerekli." };
 
   const valid = new Set(docs.flatMap((d) => d.f.map((f) => d.id + "." + f[0])));
-  const issues: Issue[] = (Array.isArray(input.issues) ? input.issues.slice(0, 6) : [])
+  const issues: Issue[] = (Array.isArray(input.issues) ? input.issues.filter(isObj).slice(0, 6) : [])
     .map((x: Record<string, unknown>) => ({
       fields: (Array.isArray(x.fields) ? x.fields : []).map(String).filter((f: string) => valid.has(f)).slice(0, 4),
       title: t(x.title, 140), explain: t(x.explain, 500),

@@ -3,7 +3,7 @@ import { currentUser } from "@/lib/auth";
 import { repo } from "@/lib/db";
 import { findScenario } from "@/lib/catalog";
 import { type Mode } from "@/lib/scenarios";
-import { evaluate, qaPairs, type Turn } from "@/lib/llm";
+import { cleanHistory, evaluate, qaPairs } from "@/lib/llm";
 import { bad, body } from "@/lib/http";
 import { allow } from "@/lib/ratelimit";
 
@@ -17,7 +17,7 @@ export async function POST(req: Request) {
   const mode: Mode = b.mode === "ops" ? "ops" : "driver";
   const lang = b.lang === "en" ? "en" : "tr";
   const verdict = ["serbest", "muayene", "geri_cevirme"].includes(String(b.verdict)) ? String(b.verdict) : "bitirildi";
-  const history: Turn[] = (Array.isArray(b.history) ? b.history : []).slice(-40).map((t: { who?: string; text?: unknown }) => ({ who: t.who === "officer" ? "officer" : "user", text: String(t.text ?? "").slice(0, 1200) }));
+  const history = cleanHistory(b.history, 40);
   const flags: string[] = (Array.isArray(b.flags) ? b.flags : []).map(String).slice(0, 60);
   const minutes = Math.max(0, Math.min(120, Number(b.minutes) || 0));
   const delayHours = Math.max(0, Math.min(500, Number(b.delayHours) || 0));
