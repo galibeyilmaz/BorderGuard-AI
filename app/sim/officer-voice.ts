@@ -33,36 +33,64 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
   let simli: SimliLike | null = null;
   let silentWaiter: (() => void) | null = null;
   let endSpeak: (() => void) | null = null;
+  let speakGen = 0;
+  let speakAbort: AbortController | null = null;
+  let connGen = 0;
+  let connAbort: AbortController | null = null;
+  let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function cancelDisconnect() {
+    if (disconnectTimer) { clearTimeout(disconnectTimer); disconnectTimer = null; }
+  }
 
   function ensureAudio() {
+    cancelDisconnect();
     if (!ctx || ctx.state === "closed") ctx = mkAudio();
     if (ctx.state === "suspended") ctx.resume().catch(() => {});
     return ctx;
   }
 
   async function connectSimli(): Promise<boolean> {
+    cancelDisconnect();
     if (simli) return true;
+    const myGen = ++connGen;
+    connAbort?.abort();
+    const ctrl = new AbortController();
+    connAbort = ctrl;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
     try {
-      const r = await fetchImpl("/api/simli-token", { method: "POST" });
+      const r = await fetchImpl("/api/simli-token", { method: "POST", signal: ctrl.signal });
+      if (myGen !== connGen) return false;
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || "jeton alınamadı");
       const { session_token } = await r.json();
+      if (myGen !== connGen) return false;
       const c = deps.createSimli ? await deps.createSimli(session_token) : null;
-      if (!c) return false;
+      if (!c || myGen !== connGen) { c?.stop().catch(() => {}); return false; }
       c.on("silent", () => { const w = silentWaiter; silentWaiter = null; w?.(); });
       c.on("error", (d) => deps.onNotice("Avatar hatası: " + d));
       c.on("stop", () => { if (simli === c) { simli = null; deps.onVideoLive(false); } });
-      await Promise.race([c.start(), new Promise((_, rej) => setTimeout(() => rej(new Error("zaman aşımı")), 20000))]);
+      await Promise.race([
+        c.start(),
+        new Promise((_, rej) => { timeoutId = setTimeout(() => rej(new Error("zaman aşımı")), 20000); }),
+      ]);
+      if (myGen !== connGen) { c.stop().catch(() => {}); return false; }
       simli = c;
       deps.onVideoLive(true);
       return true;
     } catch (e) {
+      if (myGen !== connGen) return false;
       deps.onNotice("Canlı video avatar açılamadı, çizim avatarla devam ediliyor (" + (e as Error).message + ").");
       return false;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (connAbort === ctrl) connAbort = null;
     }
   }
 
   function scheduleDisconnect(ms: number) {
-    setTimeout(() => {
+    cancelDisconnect();
+    disconnectTimer = setTimeout(() => {
+      disconnectTimer = null;
       simli?.stop().catch(() => {});
       simli = null;
       deps.onVideoLive(false);
@@ -70,26 +98,44 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
   }
 
   async function speak(text: string, lang: Lang, ttsEnabled: boolean): Promise<void> {
+    const myGen = ++speakGen;
+    speakAbort?.abort();
+    const ctrl = new AbortController();
+    speakAbort = ctrl;
     let pcm: ArrayBuffer | null = null;
     if (ttsEnabled) {
       try {
         const r = await fetchImpl("/api/tts", {
           method: "POST",
+          signal: ctrl.signal,
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ text, lang }),
         });
         if (r.ok) pcm = await r.arrayBuffer();
-      } catch { /* tarayıcı sesine düş */ }
+      } catch { /* iptal veya ağ hatası */ }
     }
+    if (speakAbort === ctrl) speakAbort = null;
+    if (myGen !== speakGen) return;
+
     if (pcm && pcm.byteLength > 0 && simli) {
       const c = simli, bytes = new Uint8Array(pcm);
       const dur = bytes.length / 32000; // 16 kHz × 2 bayt
       await new Promise<void>((res) => {
         let done = false;
-        const fin = () => { if (!done) { done = true; endSpeak = null; res(); } };
+        let armT: ReturnType<typeof setTimeout> | null = null;
+        let maxT: ReturnType<typeof setTimeout> | null = null;
+        const fin = () => {
+          if (done) return;
+          done = true;
+          if (armT) clearTimeout(armT);
+          if (maxT) clearTimeout(maxT);
+          if (silentWaiter === fin) silentWaiter = null;
+          if (endSpeak === fin) endSpeak = null;
+          res();
+        };
         endSpeak = fin;
-        setTimeout(() => { silentWaiter = fin; }, 600);
-        setTimeout(fin, dur * 1000 + 2500);
+        armT = setTimeout(() => { if (!done) silentWaiter = fin; }, 600);
+        maxT = setTimeout(fin, dur * 1000 + 2500);
         for (let i = 0; i < bytes.length; i += 6000) c.sendAudioData(bytes.slice(i, i + 6000));
       });
       return;
@@ -111,7 +157,8 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
         rafId = raf(meter);
       };
       await new Promise<void>((res) => {
-        const fin = () => { caf(rafId); deps.setLevel(0); endSpeak = null; res(); };
+        let done = false;
+        const fin = () => { if (done) return; done = true; caf(rafId); deps.setLevel(0); endSpeak = null; res(); };
         endSpeak = () => { try { node.stop(); } catch {} fin(); };
         node.onended = fin; node.start(); meter();
       });
@@ -119,8 +166,16 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
     }
     // Son çare: tarayıcının kendi sesi
     await new Promise<void>((res) => {
-      let rafId = 0; const t0 = performance.now();
-      const fin = () => { caf(rafId); deps.setLevel(0); endSpeak = null; res(); };
+      let done = false;
+      let rafId = 0;
+      let fbT: ReturnType<typeof setTimeout> | null = null;
+      const t0 = performance.now();
+      const fin = () => {
+        if (done) return;
+        done = true;
+        if (fbT) clearTimeout(fbT);
+        caf(rafId); deps.setLevel(0); endSpeak = null; res();
+      };
       try {
         speechSynthesis.cancel();
         const u = new SpeechSynthesisUtterance(text);
@@ -134,21 +189,29 @@ export function createOfficerVoice(deps: OfficerVoiceDeps) {
         };
         endSpeak = () => { speechSynthesis.cancel(); fin(); };
         speechSynthesis.speak(u); wob();
-        setTimeout(() => { if (endSpeak && !speechSynthesis.speaking) fin(); }, text.length * 110 + 4000);
-      } catch { setTimeout(fin, text.length * 60); }
+        fbT = setTimeout(() => { if (endSpeak && !speechSynthesis.speaking) fin(); }, text.length * 110 + 4000);
+      } catch { fbT = setTimeout(fin, text.length * 60); }
     });
   }
 
   function stopSpeaking() {
+    speakGen++;
+    speakAbort?.abort();
+    speakAbort = null;
     try { simli?.ClearBuffer(); } catch {}
     endSpeak?.();
   }
 
   function dispose() {
+    cancelDisconnect();
+    connGen++;
+    connAbort?.abort();
+    connAbort = null;
     stopSpeaking();
     simli?.stop().catch(() => {}); simli = null;
+    deps.onVideoLive(false);
     ctx?.close().catch(() => {}); ctx = null;
   }
 
-  return { ensureAudio, connectSimli, scheduleDisconnect, speak, stopSpeaking, dispose, hasSimli: () => !!simli };
+  return { ensureAudio, connectSimli, scheduleDisconnect, cancelDisconnect, speak, stopSpeaking, dispose, hasSimli: () => !!simli };
 }

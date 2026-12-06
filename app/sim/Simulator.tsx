@@ -26,7 +26,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   const s = useRef({
     cfg: null as Cfg | null,
     sc: scenarios[0], mode: defaultMode, lang: "tr" as Lang, tab: 0, flags: [] as string[],
-    runId: "",
+    runId: "", runGen: 0,
     log: [] as LogItem[], tension: null as number | null, delayH: 0, t0: 0, turns: 0, live: false,
     phase: "idle" as Phase, cap: { officer: "", user: "" }, result: null as Result | null, evaluating: false, verdict: "",
     kb: false, notice: "", videoLive: false, capOn: true,
@@ -83,14 +83,17 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   }
 
   /* ------------------------------- Akış ------------------------------- */
-  async function officerSay(text: string) {
+  async function officerSay(text: string, gen: number) {
+    if (s.runGen !== gen) return;
     s.log.push({ who: "officer", text }); render();
     set({ phase: "speaking", cap: { officer: text, user: "" } });
     await voice.speak(text, s.lang, !!s.cfg?.tts);
-    if (s.live) { if (mic.isSupported()) listen(); else set({ phase: "tap" }); }
+    if (s.runGen === gen && s.live) { if (mic.isSupported()) listen(); else set({ phase: "tap" }); }
   }
 
   async function start() {
+    const gen = ++s.runGen;
+    voice.cancelDisconnect();
     voice.ensureAudio();
     voice.stopSpeaking();
     mic.abort();
@@ -100,53 +103,64 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     let opening = s.sc.open[s.lang];
     try {
       const res = await fetch("/api/sim/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scenarioId: s.sc.id, mode: s.mode, lang: s.lang }) });
+      if (s.runGen !== gen) return;
       const j = await res.json().catch(() => ({}));
+      if (s.runGen !== gen) return;
       if (!res.ok || !j.runId) { set({ live: false, phase: "idle", notice: j.error || "Tatbikat başlatılamadı." }); return; }
       s.runId = j.runId; s.tension = typeof j.tension === "number" ? j.tension : 55;
       if (typeof j.opening === "string" && j.opening) opening = j.opening;
     } catch {
-      set({ live: false, phase: "idle", notice: "Bağlantı sorunu. Tekrar deneyin." }); return;
+      if (s.runGen === gen) set({ live: false, phase: "idle", notice: "Bağlantı sorunu. Tekrar deneyin." });
+      return;
     }
     if (s.cfg?.simli && s.cfg?.tts && !voice.hasSimli()) await voice.connectSimli();
+    if (s.runGen !== gen || !s.live) return;
     s.t0 = Date.now();
     if (clock.current) clearInterval(clock.current);
     clock.current = setInterval(render, 1000);
     s.log.push({ who: "system", text: "Araç kabine yanaştı. Belgeler memurda." });
-    await officerSay(opening);
+    await officerSay(opening, gen);
   }
 
   async function send(text: string) {
     if (!s.live || s.phase === "thinking" || !s.runId) return;
+    const gen = s.runGen;
     voice.stopSpeaking();
     s.log.push({ who: "user", text }); s.turns++;
     set({ phase: "thinking", cap: { officer: "", user: text } });
     let r: { say: string; tension: number; delay_hours: number; verdict: string; coach: string } | null = null;
     try {
       const res = await fetch("/api/officer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runId: s.runId, text }) });
+      if (s.runGen !== gen) return;
       if (res.ok) r = await res.json(); else set({ notice: (await res.json().catch(() => ({}))).error || "Memur yanıt veremedi." });
-    } catch { set({ notice: "Bağlantı sorunu. Tekrar deneyin." }); }
-    if (!s.live) return;
+    } catch { if (s.runGen === gen) set({ notice: "Bağlantı sorunu. Tekrar deneyin." }); }
+    if (s.runGen !== gen || !s.live) return;
     if (!r) { set({ phase: "tap" }); return; }
     s.tension = r.tension; s.delayH += r.delay_hours;
     if (r.coach) s.log.push({ who: "coach", text: r.coach });
     const end = r.verdict !== "devam" || s.turns >= 8;
     if (end) s.live = false;
-    await officerSay(r.say);
+    await officerSay(r.say, gen);
+    if (s.runGen !== gen) return;
     if (end) { s.log.push({ who: "system", text: VERDICT[r.verdict] ?? "Tur sınırına ulaşıldı." }); finish(r.verdict === "devam" ? "bitirildi" : r.verdict); }
   }
 
   async function finish(verdict: string) {
+    const gen = s.runGen;
     s.live = false;
     if (clock.current) clearInterval(clock.current);
     mic.abort();
     set({ phase: "done", evaluating: true, verdict, kb: false });
     try {
       const r = await fetch("/api/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runId: s.runId, flags: s.flags }) });
+      if (s.runGen !== gen) return;
       if (r.ok) set({ result: await r.json() }); else set({ notice: (await r.json().catch(() => ({}))).error || "Değerlendirme alınamadı." });
     } finally {
-      set({ evaluating: false });
-      resRef.current?.scrollIntoView({ behavior: "smooth" });
-      voice.scheduleDisconnect(4000);
+      if (s.runGen === gen) {
+        set({ evaluating: false });
+        resRef.current?.scrollIntoView({ behavior: "smooth" });
+        voice.scheduleDisconnect(4000);
+      }
     }
   }
 
@@ -158,6 +172,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   }
 
   function teardown() {
+    s.runGen++;
     s.live = false;
     if (clock.current) clearInterval(clock.current);
     mic.abort();
