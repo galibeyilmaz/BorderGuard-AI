@@ -34,6 +34,15 @@ export type DocCheckRow = {
   createdAt: string;
 };
 export type NewDocCheck = Omit<DocCheckRow, "id" | "createdAt">;
+export type ModelTask = "officer" | "evaluate" | "extract" | "summary";
+export type ModelSide = { model: string; ms: number; error: string | null; out: unknown };
+// a = birincil model (kullanıcıya gösterilen), b = gölge model (Glimmer). verdict: geliştiricinin elle seçtiği daha iyi çıktı.
+export type ModelRun = {
+  id: string; task: ModelTask; input: unknown; a: ModelSide; b: ModelSide;
+  agreement: { compared: number; agreed: number; fields: string[] } | null;
+  verdict: "a" | "b" | "tie" | null; createdAt: string;
+};
+export type NewModelRun = Omit<ModelRun, "id" | "createdAt" | "verdict">;
 
 export interface Repo {
   kind: "postgres" | "memory";
@@ -56,6 +65,9 @@ export interface Repo {
   finishSimRun(id: string, userId: string): Promise<SimRun | null>;
   insertDocCheck(c: NewDocCheck): Promise<DocCheckRow>;
   listDocChecks(companyId: string, opts?: { userId?: string; limit?: number }): Promise<DocCheckRow[]>;
+  insertModelRun(r: NewModelRun): Promise<void>;
+  listModelRuns(limit: number): Promise<ModelRun[]>;
+  setModelRunVerdict(id: string, verdict: "a" | "b" | "tie"): Promise<boolean>;
 }
 
 export class DuplicateEmailError extends Error {
@@ -188,6 +200,24 @@ export function createPgRepo(sql: postgres.Sql): Repo {
         : await sql`select * from doc_checks where company_id = ${companyId} order by created_at desc limit ${lim}`;
       return r.map(checkRow);
     },
+    async insertModelRun(x) {
+      await sql`insert into model_runs (task, input, a, b, agreement)
+        values (${x.task}, ${sql.json(x.input as never)}, ${sql.json(x.a as never)}, ${sql.json(x.b as never)}, ${x.agreement ? sql.json(x.agreement as never) : null})`;
+    },
+    async listModelRuns(limit) {
+      const r = await sql`select * from model_runs order by created_at desc limit ${Math.max(1, Math.min(500, limit))}`;
+      return r.map((x) => ({
+        id: String(x.id), task: x.task as ModelTask, input: x.input, a: x.a as ModelSide, b: x.b as ModelSide,
+        agreement: (x.agreement as ModelRun["agreement"]) ?? null,
+        verdict: x.verdict === "a" || x.verdict === "b" || x.verdict === "tie" ? x.verdict : null,
+        createdAt: new Date(x.created_at as string).toISOString(),
+      }));
+    },
+    async setModelRunVerdict(id, verdict) {
+      if (!isUuid(id)) return false;
+      const r = await sql`update model_runs set verdict = ${verdict} where id = ${id}`;
+      return r.count > 0;
+    },
   };
 }
 
@@ -198,7 +228,7 @@ function pgRepo(url: string): Repo {
 }
 
 /* ------------------------- Bellek (demo modu) ------------------------- */
-type Mem = { companies: { id: string; name: string }[]; users: UserRow[]; sessions: SessionRow[]; scenarios: (Scenario & { companyId: string })[]; runs: SimRun[]; docChecks: DocCheckRow[] };
+type Mem = { companies: { id: string; name: string }[]; users: UserRow[]; sessions: SessionRow[]; scenarios: (Scenario & { companyId: string })[]; runs: SimRun[]; docChecks: DocCheckRow[]; modelRuns: ModelRun[] };
 
 function seedMemory(): Mem {
   const hash = bcrypt.hashSync(DEMO.password, 10);
@@ -233,7 +263,7 @@ function seedMemory(): Mem {
       createdAt: new Date(now - daysAgo * 864e5).toISOString(),
     }];
   });
-  return { companies: [{ id: companyId, name: seed.companyName }], users, sessions, scenarios: [], runs: [], docChecks };
+  return { companies: [{ id: companyId, name: seed.companyName }], users, sessions, scenarios: [], runs: [], docChecks, modelRuns: [] };
 }
 
 function memRepo(): Repo {
@@ -322,6 +352,17 @@ function memRepo(): Repo {
         .filter((x) => x.companyId === companyId && (!opts?.userId || x.userId === opts.userId))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, lim);
+    },
+    async insertModelRun(x) {
+      m.modelRuns.unshift({ ...x, id: randomUUID(), verdict: null, createdAt: new Date().toISOString() });
+      if (m.modelRuns.length > 500) m.modelRuns.pop();
+    },
+    async listModelRuns(limit) { return m.modelRuns.slice(0, Math.max(1, Math.min(500, limit))); },
+    async setModelRunVerdict(id, verdict) {
+      const r = m.modelRuns.find((x) => x.id === id);
+      if (!r) return false;
+      r.verdict = verdict;
+      return true;
     },
   };
 }

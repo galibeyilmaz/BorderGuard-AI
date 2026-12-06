@@ -52,6 +52,8 @@ export type ExtractedDoc = {
   licenseClasses?: string[];
   srcType?: string;
   visaValidUntil?: string;
+  // Yalnızca arayüz için: iki modelin farklı okuduğu alanlar (a = birincil, b = gölge model). Sunucuya gönderilince atılır.
+  disagree?: { field: string; a: unknown; b: unknown }[];
 };
 
 export type Severity = "ok" | "warn" | "error";

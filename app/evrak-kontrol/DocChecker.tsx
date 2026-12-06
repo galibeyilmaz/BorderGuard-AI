@@ -38,6 +38,14 @@ const SEV_UI: Record<"ok" | "warn" | "error", [string, string]> = {
   error: ["Çelişki / hata", "r"],
 };
 
+const FIELD_LABEL: Record<string, string> = {
+  type: "Belge türü", docNo: "Belge no", grossKg: "Brüt ağırlık", grossWithPalletKg: "Brüt paletli", netKg: "Net ağırlık",
+  palletKg: "Palet ağırlığı", packages: "Koli / kap", hsCode: "GTİP", goodsDesc: "Mal tanımı", sealNo: "Mühür no",
+  prefKind: "Dolaşım türü", destination: "Varış", buyer: "Alıcı", seller: "Satıcı", driverName: "Şoför adı", plates: "Plaka",
+  expiryDate: "Bitiş tarihi", licenseClasses: "Ehliyet sınıfı", srcType: "SRC türü", visaValidUntil: "Vize bitişi",
+};
+const showVal = (v: unknown) => (v == null || v === "" || (Array.isArray(v) && !v.length) ? "(boş)" : Array.isArray(v) ? v.join(", ") : String(v));
+
 async function compressPhoto(file: File): Promise<File> {
   if (!file.type.startsWith("image/") || file.size < 900_000) return file;
   try {
@@ -76,6 +84,13 @@ export default function DocChecker({ recent }: { recent: DocCheckRow[] }) {
 
   const updateDoc = (idx: number, patch: Partial<ExtractedDoc>) => {
     setDocs((prev) => prev.map((d, i) => (i === idx ? { ...d, ...patch } : d)));
+  };
+
+  // İki modelin farklı okuduğu alanda kullanıcının seçtiği değeri uygular.
+  const pickValue = (idx: number, field: string, value: unknown) => {
+    setDocs((prev) => prev.map((d, i) => (i === idx
+      ? { ...d, [field]: value ?? undefined, disagree: d.disagree?.filter((x) => x.field !== field) }
+      : d)));
   };
 
   const removeDoc = (idx: number) => {
@@ -267,6 +282,18 @@ export default function DocChecker({ recent }: { recent: DocCheckRow[] }) {
                       <span className={"pill " + (isCargo ? "y" : "g")}>{isCargo ? "(A) Yük / Gümrük" : "(B) Şoför / Araç"}</span>
                       <button type="button" className="rm" onClick={() => removeDoc(idx)} aria-label="Belgeyi kaldır">Kaldır ×</button>
                     </div>
+                    {d.disagree?.length ? (
+                      <div className="disagree" role="group" aria-label="Modellerin farklı okuduğu alanlar">
+                        <b>İki model bu alanları farklı okudu. Belgeye bakıp doğru olanı seçin:</b>
+                        {d.disagree.map((x) => (
+                          <div key={x.field} className="dRow">
+                            <span>{FIELD_LABEL[x.field] ?? x.field}</span>
+                            <button type="button" className="ghost" onClick={() => pickValue(idx, x.field, x.a)}>Birincil: <i className="mono">{showVal(x.a)}</i></button>
+                            <button type="button" className="ghost" onClick={() => pickValue(idx, x.field, x.b)}>Glimmer: <i className="mono">{showVal(x.b)}</i></button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                     <div className="fg">
                       <label className="field">
                         Belge türü
@@ -516,6 +543,11 @@ export default function DocChecker({ recent }: { recent: DocCheckRow[] }) {
 .docGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:14px}
 .docCard{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--paper);display:grid;gap:10px;align-content:start}
 .docTop{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.disagree{background:light-dark(#fff6d1,#3a3418);border:1px solid var(--yel);border-radius:8px;padding:10px;margin:8px 0;display:grid;gap:6px;font-size:14px}
+.dRow{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.dRow span{min-width:110px;font-weight:600}
+.dRow button{padding:4px 10px;font-size:13px}
+.dRow i{font-style:normal}
 .rm{background:none;border:0;color:var(--red);font-size:14px;padding:4px 8px}
 .fg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:8px}
 .fg .field input,.fg .field select{padding:8px 10px;font-size:14px}

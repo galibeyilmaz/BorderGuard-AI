@@ -18,7 +18,7 @@ export default async function Home() {
               <li><b>Gerçek evrak</b> CMR, TIR karnesi, A.TR / EUR.1, fatura, T1. Tutarsızlığı bulan kazanır.</li>
               <li><b>Ölçülen sonuç</b> İkna, evrak tespiti, prosedür ve kriz süresi puanı; filo panelinde şoför bazında.</li>
             </ul>
-            <p style={{ marginTop: 22 }}><a className="go cta" href="#giris">Canlı demoyu dene</a></p>
+            <p style={{ marginTop: 22, display: "flex", gap: 10, flexWrap: "wrap" }}><a className="go cta" href="#giris">Canlı demoyu dene</a>{flag("DEV_PANEL") && <a className="ghost cta" href="/dev">Geliştirici paneli</a>}</p>
           </div>
           <div className="heroPic"><Avatar phase="idle" mood={60} caption={{ officer: "Faturadaki ağırlık ile karnedeki tutmuyor. Açıklamanız nedir?" }} /></div>
         </div>
