@@ -37,6 +37,7 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   const s = useRef({
     cfg: null as Cfg | null,
     sc: scenarios[0], mode: defaultMode, lang: "tr" as Lang, tab: 0, flags: [] as string[],
+    runId: "",
     log: [] as LogItem[], tension: null as number | null, delayH: 0, t0: 0, turns: 0, live: false,
     phase: "idle" as Phase, cap: { officer: "", user: "" }, result: null as Result | null, evaluating: false, verdict: "",
     kb: false, notice: "", videoLive: false, heard: "", capOn: true,
@@ -202,8 +203,6 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   }
 
   /* ------------------------------- Akış ------------------------------- */
-  const history = () => s.log.filter((l) => l.who === "officer" || l.who === "user").map((l) => ({ who: l.who, text: l.text }));
-
   async function officerSay(text: string) {
     s.log.push({ who: "officer", text }); render();
     await speak(text);
@@ -213,25 +212,35 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
   async function start() {
     audioCtx();
     stopSpeaking(); try { rec.current?.abort(); } catch {}
-    Object.assign(s, { flags: [], log: [], tension: 55, delayH: 0, turns: 0, live: true, result: null, evaluating: false, verdict: "", tab: 0, notice: "", kb: !getRec() });
+    Object.assign(s, { runId: "", flags: [], log: [], tension: 55, delayH: 0, turns: 0, live: true, result: null, evaluating: false, verdict: "", tab: 0, notice: "", kb: !getRec() });
     set({ phase: "connecting", cap: { officer: "", user: "" } });
     if (window.innerWidth < 900) document.querySelector(".booth")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    let opening = s.sc.open[s.lang];
+    try {
+      const res = await fetch("/api/sim/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scenarioId: s.sc.id, mode: s.mode, lang: s.lang }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j.runId) { set({ live: false, phase: "idle", notice: j.error || "Tatbikat başlatılamadı." }); return; }
+      s.runId = j.runId; s.tension = typeof j.tension === "number" ? j.tension : 55;
+      if (typeof j.opening === "string" && j.opening) opening = j.opening;
+    } catch {
+      set({ live: false, phase: "idle", notice: "Bağlantı sorunu. Tekrar deneyin." }); return;
+    }
     if (s.cfg?.simli && s.cfg?.tts && !simli.current) await connectSimli();
     s.t0 = Date.now();
     if (clock.current) clearInterval(clock.current);
     clock.current = setInterval(render, 1000);
     s.log.push({ who: "system", text: "Araç kabine yanaştı. Belgeler memurda." });
-    await officerSay(s.sc.open[s.lang]);
+    await officerSay(opening);
   }
 
   async function send(text: string) {
-    if (!s.live || s.phase === "thinking") return;
+    if (!s.live || s.phase === "thinking" || !s.runId) return;
     stopSpeaking();
     s.log.push({ who: "user", text }); s.turns++;
     set({ phase: "thinking", cap: { officer: "", user: text } });
     let r: { say: string; tension: number; delay_hours: number; verdict: string; coach: string } | null = null;
     try {
-      const res = await fetch("/api/officer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scenarioId: s.sc.id, mode: s.mode, lang: s.lang, history: history(), tension: s.tension }) });
+      const res = await fetch("/api/officer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runId: s.runId, text }) });
       if (res.ok) r = await res.json(); else set({ notice: (await res.json().catch(() => ({}))).error || "Memur yanıt veremedi." });
     } catch { set({ notice: "Bağlantı sorunu. Tekrar deneyin." }); }
     if (!s.live) return;
@@ -250,9 +259,8 @@ export default function Simulator({ scenarios, recent, defaultMode }: { scenario
     if (silT.current) clearTimeout(silT.current);
     try { rec.current?.abort(); } catch {}
     set({ phase: "done", evaluating: true, verdict, kb: false });
-    const minutes = (Date.now() - s.t0) / 60000;
     try {
-      const r = await fetch("/api/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scenarioId: s.sc.id, mode: s.mode, lang: s.lang, verdict, history: history(), flags: s.flags, minutes, delayHours: s.delayH, tension: s.tension }) });
+      const r = await fetch("/api/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ runId: s.runId, flags: s.flags }) });
       if (r.ok) set({ result: await r.json() }); else set({ notice: (await r.json().catch(() => ({}))).error || "Değerlendirme alınamadı." });
     } finally {
       set({ evaluating: false });

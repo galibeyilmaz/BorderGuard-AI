@@ -48,3 +48,20 @@ create table if not exists company_scenarios (
   updated_at timestamptz not null default now()
 );
 create index if not exists company_scenarios_company on company_scenarios (company_id, updated_at desc);
+
+create table if not exists sim_runs (
+  id uuid primary key default gen_random_uuid(),
+  company_id uuid not null references companies(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  scenario_id text not null,
+  mode text not null,
+  lang text not null,
+  tension int not null default 55,
+  delay_hours numeric not null default 0,
+  verdict text not null default 'devam',
+  turns int not null default 0,
+  history jsonb not null default '[]'::jsonb,
+  started_at timestamptz not null default now(),
+  finished_at timestamptz
+);
+create index if not exists sim_runs_user on sim_runs (user_id, started_at desc);

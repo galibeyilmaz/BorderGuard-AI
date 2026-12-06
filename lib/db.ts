@@ -18,6 +18,13 @@ export type SessionRow = {
 };
 export type SessionSummary = Omit<SessionRow, "feedback" | "transcript">;
 export type NewSession = Omit<SessionRow, "id" | "createdAt">;
+export type SimTurn = { who: "officer" | "user"; text: string };
+export type SimRun = {
+  id: string; companyId: string; userId: string; scenarioId: string;
+  mode: "driver" | "ops"; lang: "tr" | "en";
+  tension: number; delayHours: number; verdict: string; turns: number;
+  history: SimTurn[]; startedAt: string; finishedAt: string | null;
+};
 
 export interface Repo {
   kind: "postgres" | "memory";
@@ -34,6 +41,10 @@ export interface Repo {
   listScenarios(companyId: string): Promise<Scenario[]>;
   saveScenario(companyId: string, sc: Scenario): Promise<void>;
   deleteScenario(companyId: string, id: string): Promise<boolean>;
+  createSimRun(a: { companyId: string; userId: string; scenarioId: string; mode: "driver" | "ops"; lang: "tr" | "en"; openingText: string }): Promise<SimRun>;
+  getSimRun(id: string, userId: string): Promise<SimRun | null>;
+  updateSimRun(id: string, userId: string, patch: { tension: number; delayHours: number; verdict: string; turns: number; history: SimTurn[] }): Promise<boolean>;
+  finishSimRun(id: string, userId: string): Promise<SimRun | null>;
 }
 
 export class DuplicateEmailError extends Error {
@@ -57,6 +68,14 @@ export function createPgRepo(sql: postgres.Sql): Repo {
     createdAt: new Date(r.created_at as string).toISOString(),
   });
   const s = (r: Record<string, unknown>): SessionRow => ({ ...sum(r), feedback: r.feedback as Feedback, transcript: r.transcript as Turn[] });
+  const runRow = (r: Record<string, unknown>): SimRun => ({
+    id: String(r.id), companyId: String(r.company_id), userId: String(r.user_id), scenarioId: String(r.scenario_id),
+    mode: r.mode === "ops" ? "ops" : "driver", lang: r.lang === "en" ? "en" : "tr",
+    tension: Number(r.tension), delayHours: Number(r.delay_hours), verdict: String(r.verdict), turns: Number(r.turns),
+    history: Array.isArray(r.history) ? (r.history as SimTurn[]) : [],
+    startedAt: new Date(r.started_at as string).toISOString(),
+    finishedAt: r.finished_at ? new Date(r.finished_at as string).toISOString() : null,
+  });
   return {
     kind: "postgres",
     async getUserByEmail(email) { const r = await sql`select * from users where lower(email) = lower(${email}) limit 1`; return r[0] ? u(r[0]) : null; },
@@ -117,6 +136,28 @@ export function createPgRepo(sql: postgres.Sql): Repo {
       const r = await sql`delete from company_scenarios where id = ${id} and company_id = ${companyId}`;
       return r.count > 0;
     },
+    async createSimRun({ companyId, userId, scenarioId, mode, lang, openingText }) {
+      const history: SimTurn[] = [{ who: "officer", text: openingText }];
+      const [row] = await sql`insert into sim_runs (company_id, user_id, scenario_id, mode, lang, history)
+        values (${companyId}, ${userId}, ${scenarioId}, ${mode}, ${lang}, ${sql.json(history as never)}) returning *`;
+      return runRow(row);
+    },
+    async getSimRun(id, userId) {
+      if (!isUuid(id) || !isUuid(userId)) return null;
+      const r = await sql`select * from sim_runs where id = ${id} and user_id = ${userId} limit 1`;
+      return r[0] ? runRow(r[0]) : null;
+    },
+    async updateSimRun(id, userId, patch) {
+      if (!isUuid(id) || !isUuid(userId)) return false;
+      const r = await sql`update sim_runs set tension = ${patch.tension}, delay_hours = ${patch.delayHours}, verdict = ${patch.verdict}, turns = ${patch.turns}, history = ${sql.json(patch.history as never)}
+        where id = ${id} and user_id = ${userId} and finished_at is null`;
+      return r.count > 0;
+    },
+    async finishSimRun(id, userId) {
+      if (!isUuid(id) || !isUuid(userId)) return null;
+      const r = await sql`update sim_runs set finished_at = now() where id = ${id} and user_id = ${userId} and finished_at is null returning *`;
+      return r[0] ? runRow(r[0]) : null;
+    },
   };
 }
 
@@ -127,7 +168,7 @@ function pgRepo(url: string): Repo {
 }
 
 /* ------------------------- Bellek (demo modu) ------------------------- */
-type Mem = { companies: { id: string; name: string }[]; users: UserRow[]; sessions: SessionRow[]; scenarios: (Scenario & { companyId: string })[] };
+type Mem = { companies: { id: string; name: string }[]; users: UserRow[]; sessions: SessionRow[]; scenarios: (Scenario & { companyId: string })[]; runs: SimRun[] };
 
 function seedMemory(): Mem {
   const hash = bcrypt.hashSync(DEMO.password, 10);
@@ -142,7 +183,7 @@ function seedMemory(): Mem {
   const sessions: SessionRow[] = seed.sessions.map(({ email, ...s }) => ({
     ...s, id: randomUUID(), companyId, userId: byEmail.get(email)!, transcript: [],
   }));
-  return { companies: [{ id: companyId, name: seed.companyName }], users, sessions, scenarios: [] };
+  return { companies: [{ id: companyId, name: seed.companyName }], users, sessions, scenarios: [], runs: [] };
 }
 
 function memRepo(): Repo {
@@ -192,6 +233,33 @@ function memRepo(): Repo {
     },
     async deleteScenario(companyId, id) {
       const n = m.scenarios.length; m.scenarios = m.scenarios.filter((x) => !(x.id === id && x.companyId === companyId)); return m.scenarios.length < n;
+    },
+    async createSimRun({ companyId, userId, scenarioId, mode, lang, openingText }) {
+      const run: SimRun = {
+        id: randomUUID(), companyId, userId, scenarioId, mode, lang,
+        tension: 55, delayHours: 0, verdict: "devam", turns: 0,
+        history: [{ who: "officer", text: openingText }],
+        startedAt: new Date().toISOString(), finishedAt: null,
+      };
+      m.runs.push(run);
+      if (m.runs.length > 500) m.runs.shift();
+      return { ...run, history: [...run.history] };
+    },
+    async getSimRun(id, userId) {
+      const r = m.runs.find((x) => x.id === id && x.userId === userId);
+      return r ? { ...r, history: [...r.history] } : null;
+    },
+    async updateSimRun(id, userId, patch) {
+      const r = m.runs.find((x) => x.id === id && x.userId === userId && x.finishedAt === null);
+      if (!r) return false;
+      Object.assign(r, { ...patch, history: [...patch.history] });
+      return true;
+    },
+    async finishSimRun(id, userId) {
+      const r = m.runs.find((x) => x.id === id && x.userId === userId && x.finishedAt === null);
+      if (!r) return null;
+      r.finishedAt = new Date().toISOString();
+      return { ...r, history: [...r.history] };
     },
   };
 }
