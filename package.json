@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --conditions=react-server --import ./tests/loader.mjs --test 'tests/**/*.test.ts'",
+    "test": "node --conditions=react-server --import ./tests/loader.mjs --test \"tests/**/*.test.ts\"",
     "db:setup": "node scripts/setup-db.mjs"
   },
   "dependencies": {

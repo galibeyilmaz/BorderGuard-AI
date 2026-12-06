@@ -81,3 +81,16 @@ create table if not exists doc_checks (
 );
 create index if not exists doc_checks_company_time on doc_checks (company_id, created_at desc);
 create index if not exists doc_checks_user on doc_checks (user_id);
+
+-- Birincil (a) ve gölge (b, ör. Muse Glimmer) model çıktılarının karşılaştırma kaydı (geliştirici paneli).
+create table if not exists model_runs (
+  id uuid primary key default gen_random_uuid(),
+  task text not null,
+  input jsonb not null default '{}'::jsonb,
+  a jsonb not null,
+  b jsonb not null,
+  agreement jsonb,
+  verdict text check (verdict in ('a','b','tie')),
+  created_at timestamptz not null default now()
+);
+create index if not exists model_runs_time on model_runs (created_at desc);

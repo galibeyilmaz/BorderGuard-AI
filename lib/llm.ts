@@ -1,19 +1,18 @@
 import "server-only";
+import { after } from "next/server";
+import { repo, type ModelRun, type ModelTask } from "./db";
 import { docsText, GENERIC_SCRIPT, type Lang, type Mode, type Scenario } from "./scenarios";
 
 export type Turn = { who: "officer" | "user"; text: string };
-export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "file"; file: { filename: string; file_data: string } };
+export type ChatMessage = { role: "system" | "user" | "assistant"; content: string | ContentPart[] };
+export type TextMessage = ChatMessage & { content: string };
 export type OfficerReply = { say: string; tension: number; delay_hours: number; verdict: "devam" | "serbest" | "muayene" | "geri_cevirme"; coach: string };
 export type Evaluation = { ikna: number; evrak: number; mevzuat: number; guclu: string[]; gelistir: string[]; ideal: string; ideals: string[] };
 export type QA = { q: string; a: string };
-
-export function cleanHistory(raw: unknown, max: number): Turn[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((t): t is Record<string, unknown> => !!t && typeof t === "object")
-    .slice(-max)
-    .map((t) => ({ who: t.who === "officer" ? "officer" : "user", text: String(t.text ?? "").slice(0, 1200) }));
-}
 
 // Her kullanıcı cevabını, ondan önceki memur sorusuyla eşleştirir.
 export function qaPairs(h: Turn[]): QA[] {
@@ -49,39 +48,81 @@ const EVAL_SCHEMA = {
   },
 };
 
+export type ModelCall = { model: string; text: string | null; ms: number; error?: string };
+export type CallOpts = {
+  model: string; maxTokens: number; schema?: { name: string; schema: object };
+  effort?: "low" | "medium"; temperature?: number; timeoutMs?: number; fetchImpl?: typeof fetch;
+};
+
+// Tek bir OpenRouter çağrısı; süre ve hatayı da döndürür (geliştirici panelindeki karşılaştırma için).
 // max_tokens gizli düşünme (reasoning) jetonlarını da kapsar; Muse Ember gibi modellerde düşük tutulursa cevap boş döner.
-async function chat(messages: ChatMessage[], maxTokens: number, model: string, schema: { name: string; schema: object }, effort: "low" | "medium"): Promise<string | null> {
+export async function callModel(messages: ChatMessage[], o: CallOpts): Promise<ModelCall> {
+  const t0 = Date.now();
+  const done = (text: string | null, error?: string): ModelCall => ({ model: o.model, text, ms: Date.now() - t0, ...(error ? { error } : {}) });
   const key = process.env.OPENROUTER_API_KEY;
-  if (!key) return null;
+  if (!key) return done(null, "OPENROUTER_API_KEY yok");
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 45000);
+  const timer = setTimeout(() => ctrl.abort(), o.timeoutMs ?? 45000);
   try {
-    const call = (withSchema: boolean) => fetch((process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1") + "/chat/completions", {
+    const call = (withSchema: boolean) => (o.fetchImpl ?? fetch)((process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1") + "/chat/completions", {
       method: "POST",
       signal: ctrl.signal,
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "X-Title": "BorderGuard AI" },
       body: JSON.stringify({
-        model, messages, temperature: 0.6, max_tokens: maxTokens, reasoning: { effort },
-        ...(withSchema && schema ? { response_format: { type: "json_schema", json_schema: { ...schema, strict: true } } } : {}),
+        model: o.model, messages, temperature: o.temperature ?? 0.6, max_tokens: o.maxTokens,
+        ...(o.effort ? { reasoning: { effort: o.effort } } : {}),
+        ...(withSchema && o.schema ? { response_format: { type: "json_schema", json_schema: { ...o.schema, strict: true } } } : {}),
       }),
     });
     let r = await call(true);
     // Model structured output desteklemiyorsa şemasız tekrar dene; JSON yine istemden ve parseJSON ile alınır.
-    if (!r.ok && schema && r.status === 400) { console.error("OpenRouter şema reddedildi", (await r.text()).slice(0, 200)); r = await call(false); }
-    if (!r.ok) { console.error("OpenRouter", r.status, (await r.text()).slice(0, 300)); return null; }
+    if (!r.ok && o.schema && r.status === 400) { console.error("OpenRouter şema reddedildi", o.model, (await r.text()).slice(0, 200)); r = await call(false); }
+    if (!r.ok) { const t = (await r.text()).slice(0, 300); console.error("OpenRouter", o.model, r.status, t); return done(null, `HTTP ${r.status}: ${t.slice(0, 160)}`); }
     const j = await r.json();
     const c = j?.choices?.[0]?.message?.content;
-    if (typeof c !== "string" || !c.trim()) { console.error("OpenRouter boş cevap", model, j?.choices?.[0]?.finish_reason); return null; }
-    return c;
+    if (typeof c !== "string" || !c.trim()) { console.error("OpenRouter boş cevap", o.model, j?.choices?.[0]?.finish_reason); return done(null, "boş cevap: " + String(j?.choices?.[0]?.finish_reason ?? "?")); }
+    return done(c);
   } catch (e) {
-    console.error("OpenRouter hata", e);
-    return null;
+    console.error("OpenRouter hata", o.model, e);
+    return done(null, e instanceof Error ? e.message : String(e));
   } finally {
     clearTimeout(timer);
   }
 }
 
-function parseJSON<T>(t: string | null): T | null {
+// Gölge (karşılaştırma) modeli: açık ağırlıklı, şirket kendi sunucusunda çalıştırabilir. "off" ile kapanır.
+export const shadowModel = () => {
+  const m = (process.env.OPENROUTER_SHADOW_MODEL ?? "meta/muse-glimmer-30b").trim();
+  return m && m !== "off" ? m : null;
+};
+
+const runOut = (c: ModelCall) => ({ model: c.model, ms: c.ms, error: c.error ?? null, out: parseJSON<unknown>(c.text) ?? c.text?.slice(0, 4000) ?? null });
+
+export async function logModelRun(task: ModelTask, input: unknown, a: ModelCall, b: ModelCall, agreement: ModelRun["agreement"] = null) {
+  try {
+    await repo().insertModelRun({ task, input, a: runOut(a), b: runOut(b), agreement });
+  } catch (e) {
+    console.error("model_runs kaydı başarısız", e);
+  }
+}
+
+// Kullanıcıya birincil modelin cevabı gider; gölge model aynı istemle yanıt gönderildikten SONRA çalışır ve
+// ikisi geliştirici paneline kaydedilir. Böylece konuşma gecikmesi artmaz.
+export async function chat(task: ModelTask, messages: ChatMessage[], o: CallOpts): Promise<string | null> {
+  if (!llmEnabled()) return null;
+  const a = await callModel(messages, o);
+  const sm = shadowModel();
+  if (sm && sm !== o.model) {
+    try {
+      after(async () => logModelRun(task, { messages }, a, await callModel(messages, { ...o, model: sm })));
+    } catch {
+      // İstek kapsamı dışında (betik/test) gölge çalıştırma yapılmaz.
+    }
+  }
+  return a.text;
+}
+
+export function parseJSON<T>(t: string | null): T | null {
   if (!t) return null;
   const m = t.match(/\{[\s\S]*\}/);
   if (!m) return null;
@@ -96,7 +137,7 @@ const MODE_BRIEF: Record<Mode, (s: Scenario) => string> = {
   ops: () => "Karşındaki kişi bir LOJİSTİK OPERASYON UZMANI. Belge türleri, GTİP, menşe/dolaşım belgeleri, TIR karnesi ve düzeltme yolları konusunda derinlemesine, teknik sorgula.",
 };
 
-export function buildOfficerMessages(s: Scenario, mode: Mode, lang: Lang, history: Turn[], tension: number): ChatMessage[] {
+export function buildOfficerMessages(s: Scenario, mode: Mode, lang: Lang, history: Turn[], tension: number): TextMessage[] {
   const system = `Sen ${s.officer} rolündesin: şüpheci, katı ama profesyonel. Bu bir eğitim simülasyonu. Kullanıcı seninle SESLİ konuşuyor; söyledikleri konuşmadan yazıya çevrildi. Konuşma tanıma tek dilde çalışır: kullanıcının cevabındaki Türkçe gümrük terimleri İngilizce modda, İngilizce terimler ve kısaltmalar (CMR, TIR, A.TR, GTİP, packing list) Türkçe modda anlamsız ya da başka dilde görünen kelimelere dönüşebilir. Bu kelimeleri sesçe benzerliğe ve belgelerdeki terimlere bakarak yorumla (ör. "cheeky list" = çeki listesi, "mush of ear" = müşavir); yazım ve tanıma hatalarını asla kullanıcının aleyhine sayma.
 ${MODE_BRIEF[mode](s)}
 Güzergâh: ${s.route}
@@ -114,13 +155,13 @@ Kurallar:
 - Tüm tutarsızlıklar tatmin edici şekilde çözülünce verdict "serbest". Ciddi ve çözümsüz şüphede "muayene".
 
 Yalnızca şu JSON'u döndür: {"say":"memurun bir sonraki sözü","tension":0-100,"delay_hours":0-24,"verdict":"devam"|"serbest"|"muayene"|"geri_cevirme","coach":"kullanıcıya Türkçe tek cümlelik koçluk notu"}`;
-  const turns: ChatMessage[] = history.map((t) => ({ role: t.who === "officer" ? "assistant" : "user", content: t.text }));
+  const turns: TextMessage[] = history.map((t) => ({ role: t.who === "officer" ? "assistant" : "user", content: t.text }));
   if (!turns.some((m) => m.role === "user")) turns.push({ role: "user", content: "(Kullanıcı henüz cevap vermedi.)" });
   return [{ role: "system", content: system }, ...turns];
 }
 
 export async function officerTurn(s: Scenario, mode: Mode, lang: Lang, history: Turn[], tension: number): Promise<OfficerReply> {
-  const j = parseJSON<Partial<OfficerReply>>(await chat(buildOfficerMessages(s, mode, lang, history, tension), 2500, llmModel(), OFFICER_SCHEMA, "low"));
+  const j = parseJSON<Partial<OfficerReply>>(await chat("officer", buildOfficerMessages(s, mode, lang, history, tension), { model: llmModel(), maxTokens: 2500, schema: OFFICER_SCHEMA, effort: "low" }));
   if (j && typeof j.say === "string" && j.say.trim()) {
     const v = ["devam", "serbest", "muayene", "geri_cevirme"].includes(String(j.verdict)) ? (j.verdict as OfficerReply["verdict"]) : "devam";
     return { say: j.say.trim().slice(0, 600), tension: clamp(j.tension, 0, 100, tension), delay_hours: clamp(j.delay_hours, 0, 48, 2), verdict: v, coach: String(j.coach ?? "").slice(0, 300) };
@@ -145,7 +186,7 @@ function scriptedTurn(s: Scenario, lang: Lang, history: Turn[], tension: number)
   };
 }
 
-export function buildEvalMessages(s: Scenario, mode: Mode, history: Turn[], flags: string[], verdict: string): ChatMessage[] {
+export function buildEvalMessages(s: Scenario, mode: Mode, history: Turn[], flags: string[], verdict: string): TextMessage[] {
   const pairs = qaPairs(history);
   const system = `Bir gümrük kriz simülasyonunu değerlendiren deneyimli bir gümrük müşaviri ve eğitmensin. Senaryo: ${s.officer}, ${s.route}. Kullanıcı tipi: ${mode === "driver" ? "TIR şoförü (davranış ve prosedür odaklı değerlendir)" : "lojistik operasyon uzmanı (mevzuat derinliğiyle değerlendir)"}.
 Belgeler:
@@ -169,7 +210,7 @@ ${pairs.map((p, i) => `${i + 1}. MEMUR: ${p.q}\n   KULLANICI: ${p.a}`).join("\n"
 
 export async function evaluate(s: Scenario, mode: Mode, history: Turn[], flags: string[], verdict: string, tension: number): Promise<Evaluation> {
   const pairs = qaPairs(history);
-  const j = history.some((t) => t.who === "user") ? parseJSON<Partial<Evaluation>>(await chat(buildEvalMessages(s, mode, history, flags, verdict), 8000, evalModel(), EVAL_SCHEMA, "medium")) : null;
+  const j = history.some((t) => t.who === "user") ? parseJSON<Partial<Evaluation>>(await chat("evaluate", buildEvalMessages(s, mode, history, flags, verdict), { model: evalModel(), maxTokens: 8000, schema: EVAL_SCHEMA, effort: "medium" })) : null;
   if (j) {
     const arr = (a: unknown) => (Array.isArray(a) ? a.map(String).slice(0, 3) : []);
     const ideals = Array.isArray(j.ideals) ? j.ideals.map(String).slice(0, pairs.length) : [];
