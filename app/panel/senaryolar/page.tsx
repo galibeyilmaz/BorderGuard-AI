@@ -13,8 +13,8 @@ export default async function ScenarioList() {
   if (!u) redirect("/");
   if (u.role !== "manager") redirect("/sim");
   const r = repo();
-  const [company, own, sessions] = await Promise.all([r.getCompanyName(u.companyId), r.listScenarios(u.companyId), r.listSessions(u.companyId)]);
-  const count = (id: string) => sessions.filter((s) => s.scenarioId === id).length;
+  const [company, own, counts] = await Promise.all([r.getCompanyName(u.companyId), r.listScenarios(u.companyId), r.countSessionsByScenario(u.companyId)]);
+  const count = (id: string) => counts[id] ?? 0;
   const Row = ({ s, mine }: { s: (typeof SCENARIOS)[number]; mine: boolean }) => (
     <tr>
       <td data-l="Senaryo"><b>{s.name}</b><br /><span className="small">{s.tag}</span></td>

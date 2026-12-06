@@ -12,8 +12,8 @@ export default async function SimPage() {
   const u = await currentUser();
   if (!u) redirect("/");
   const r = repo();
-  const [company, mine, all] = await Promise.all([r.getCompanyName(u.companyId), r.listSessions(u.companyId, u.id), scenariosFor(u.companyId)]);
-  const recent = mine.slice(0, 6).map((s) => ({ id: s.id, scenarioId: s.scenarioId, total: s.total, verdict: s.verdict, createdAt: s.createdAt, mode: s.mode }));
+  const [company, mine, all] = await Promise.all([r.getCompanyName(u.companyId), r.listSessionSummaries(u.companyId, { userId: u.id, limit: 6 }), scenariosFor(u.companyId)]);
+  const recent = mine.map((s) => ({ id: s.id, scenarioId: s.scenarioId, total: s.total, verdict: s.verdict, createdAt: s.createdAt, mode: s.mode }));
   return (
     <>
       <Nav name={u.name} role={u.role} company={company} />

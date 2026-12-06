@@ -33,6 +33,7 @@ a{color:var(--blue)}
 .go{background:var(--yel);color:#14171b;border:0;border-radius:8px;padding:12px 22px;font-weight:600;font-size:17px;min-height:44px}
 .go:disabled{opacity:.5;cursor:default}
 .ghost{background:transparent;border:1px solid #59616b;color:inherit;border-radius:8px;padding:11px 16px;min-height:44px}
+.ghost:disabled{opacity:.45;cursor:not-allowed}
 .field{display:flex;flex-direction:column;gap:4px;font-size:14px}
 .field input,.field select{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:11px 12px;font-size:16px}
 .dark .field input,.dark .field select,.dark select{background:var(--asph2);border-color:#444c56;color:#eef0f2}
