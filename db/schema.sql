@@ -65,3 +65,19 @@ create table if not exists sim_runs (
   finished_at timestamptz
 );
 create index if not exists sim_runs_user on sim_runs (user_id, started_at desc);
+
+create table if not exists doc_checks (
+  id uuid primary key default gen_random_uuid(),
+  company_id uuid not null references companies(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  status text not null check (status in ('ok','warn','fail')),
+  doc_count int not null,
+  error_count int not null,
+  warn_count int not null,
+  docs jsonb not null default '[]'::jsonb,
+  findings jsonb not null default '[]'::jsonb,
+  summary text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists doc_checks_company_time on doc_checks (company_id, created_at desc);
+create index if not exists doc_checks_user on doc_checks (user_id);
