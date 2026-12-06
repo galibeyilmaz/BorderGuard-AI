@@ -3,11 +3,10 @@ import { currentUser } from "@/lib/auth";
 import { repo } from "@/lib/db";
 import { findScenario } from "@/lib/catalog";
 import { type Mode } from "@/lib/scenarios";
+import { SCORE_WEIGHTS as W } from "@/lib/demo-seed.mjs";
 import { cleanHistory, evaluate, qaPairs } from "@/lib/llm";
 import { bad, body } from "@/lib/http";
 import { allow } from "@/lib/ratelimit";
-
-const W: Record<Mode, [number, number, number, number]> = { driver: [0.35, 0.15, 0.3, 0.2], ops: [0.3, 0.25, 0.25, 0.2] };
 
 export async function POST(req: Request) {
   const u = await currentUser(); if (!u) return bad("Giriş gerekli", 401);
