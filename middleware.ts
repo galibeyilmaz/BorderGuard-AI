@@ -17,4 +17,4 @@ export async function middleware(req: NextRequest) {
   return NextResponse.next();
 }
 
-export const config = { matcher: ["/sim/:path*", "/panel/:path*", "/api/:path*"] };
+export const config = { matcher: ["/sim/:path*", "/evrak-kontrol/:path*", "/panel/:path*", "/api/:path*"] };
