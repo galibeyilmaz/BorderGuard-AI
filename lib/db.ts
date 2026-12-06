@@ -31,9 +31,10 @@ export interface Repo {
 }
 
 /* ------------------------------ Postgres ------------------------------ */
-function pgRepo(url: string): Repo {
-  const g = globalThis as unknown as { __bgSql?: postgres.Sql };
-  const sql = g.__bgSql ?? (g.__bgSql = postgres(url, { max: 5, idle_timeout: 20, prepare: false }));
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isUuid = (id: string) => UUID_RE.test(id);
+
+export function createPgRepo(sql: postgres.Sql): Repo {
   const u = (r: Record<string, unknown>): UserRow => ({ id: String(r.id), companyId: String(r.company_id), name: String(r.name), email: String(r.email), role: r.role as Role, passwordHash: String(r.password_hash), createdAt: new Date(r.created_at as string).toISOString() });
   const s = (r: Record<string, unknown>): SessionRow => ({
     id: String(r.id), companyId: String(r.company_id), userId: String(r.user_id), scenarioId: String(r.scenario_id), mode: String(r.mode), lang: String(r.lang), verdict: String(r.verdict),
@@ -44,7 +45,7 @@ function pgRepo(url: string): Repo {
   return {
     kind: "postgres",
     async getUserByEmail(email) { const r = await sql`select * from users where lower(email) = lower(${email}) limit 1`; return r[0] ? u(r[0]) : null; },
-    async getUserById(id) { const r = await sql`select * from users where id = ${id} limit 1`; return r[0] ? u(r[0]) : null; },
+    async getUserById(id) { if (!isUuid(id)) return null; const r = await sql`select * from users where id = ${id} limit 1`; return r[0] ? u(r[0]) : null; },
     async createCompanyWithManager({ company, name, email, passwordHash }) {
       return sql.begin(async (tx) => {
         const [c] = await tx`insert into companies (name) values (${company}) returning id`;
@@ -82,6 +83,12 @@ function pgRepo(url: string): Repo {
       return r.count > 0;
     },
   };
+}
+
+function pgRepo(url: string): Repo {
+  const g = globalThis as unknown as { __bgSql?: postgres.Sql };
+  const sql = g.__bgSql ?? (g.__bgSql = postgres(url, { max: 5, idle_timeout: 20, prepare: false }));
+  return createPgRepo(sql);
 }
 
 /* ------------------------- Bellek (demo modu) ------------------------- */
